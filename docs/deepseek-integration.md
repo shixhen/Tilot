@@ -1,6 +1,6 @@
 # DeepSeek Responses 接入规范
 
-API 核查日期：2026-10-04。正式 Server 链路此前已通过 deepseek-flash 真实联调，结果与复跑方式见 [联调记录](deepseek-live-testing.md)。本次取消应用 Token 限制的改动以本地测试验证，未新增付费请求。
+历史 API 核查日期为 2026-10-04。正式 Server 链路已通过 deepseek-flash 真实联调。最近的上下文压缩及重试行为以本地测试验证。 [联调记录](deepseek-live-testing.md)
 
 ## 1. 协议与配置
 
@@ -14,7 +14,7 @@ Responses 模块位于 `packages/responses`，使用 OpenAI SDK 的 `client.resp
   "reasoningEffort": "high",
   "providers": [{
     "id": "default", "name": "api.deepseek.com", "baseURL": "https://api.deepseek.com",
-    "models": [{ "id": "deepseek-flash" }]
+    "models": [{ "id": "deepseek-flash", "contextTokens": 666000 }]
   }],
   "maxAutomaticRetries": 2
 }
@@ -31,7 +31,7 @@ Responses 模块位于 `packages/responses`，使用 OpenAI SDK 的 `client.resp
 | 工具声明 | tools 中的平铺 function 对象及 DeepSeek 服务端工具 |
 | 流式开关 | stream: true |
 
-“快速”对应 effort=none，“标准”对应 high；高级设置提供 low/max。请求省略可选的 max_output_tokens，由服务决定默认输出上限；应用也不设置输入预算或预留量。模型 ID、能力和核查日期使用版本化配置，记录实际响应 model，不自动改换用户选择。[请求参数][A2]、[模型说明][A3]
+“快速”对应 effort=none，“标准”对应 high，高级设置提供 low/max。模型的 `contextTokens` 用于本地估算和自动压缩，省略时默认 666,000 Token。请求省略可选的 `max_output_tokens`，使用服务决定的默认输出上限。每次请求使用对话所选模型，并保存实际响应的 model。 [请求参数][A2]、[模型说明][A3]
 
 不发送 Chat Completions 的 messages、thinking、reasoning_effort 或 max_tokens 字段，不实现该协议的兼容分支。Tauri Client 不请求模型 API。服务地址由用户配置，模型不能更改 endpoint；地址支持 HTTP/HTTPS，不能包含凭据、查询参数或片段。关闭 HTTP 重定向，HTTPS 请求保持 TLS 校验。下文的兼容性约束针对 DeepSeek，自定义服务的能力需另行核对。
 
@@ -45,7 +45,7 @@ Responses 模块位于 `packages/responses`，使用 OpenAI SDK 的 `client.resp
 | 流式事件 | 复用 ResponseStreamEvent |
 | 完整响应 | 复用 Response，保存完整 output、status、usage、model 和 id |
 
-通过 `client.responses.create({ ...request, stream: true }, { signal })` 获取事件流，使用 `for await` 消费，使用 AbortSignal 取消。Responses 负责 SDK 调用，Core 负责执行调度，Tool 负责工具执行，Store 负责保存；Server 将运行事件转换成 UI 展示数据。任务、轮次和请求尝试的 ID 单独保存，不为 SDK 已有协议类型再建一套通用抽象。
+通过 `client.responses.create({ ...request, stream: true }, { signal })` 获取事件流，使用 `for await` 消费和 AbortSignal 取消。Responses 负责 SDK 调用，Context 负责组织历史、估算和压缩，Core 负责执行调度，Tool 负责工具执行，Store 负责保存。Server 将运行事件转换成 UI 展示数据。任务、轮次和请求尝试的 ID 单独保存。
 
 DeepSeek 的实现无服务端会话存储，不支持 previous_response_id、conversation 或 background。每次请求从本地记录重建所需 input；responseId 仅用于追踪，不能作为服务端恢复凭据。[无状态约束][A1]
 
@@ -68,7 +68,7 @@ parallel_tool_calls 和 max_tool_calls 被服务忽略，调用数量及串行�
 
 不得将所有输出项压成一条 assistant 文本，也不能把 itemId 当作 call_id。UI 仅从保存记录生成展示投影。
 
-发起下一步请求时，Context 将已提交输出组织为 input，保留消息、reasoning.content、调用及结果的顺序。当前实现使用 OpenAI SDK 7.18.0 的 `openai/lib/responses/ResponseInputItems` 导出的 `toResponseInputItems`；已通过本地源码和测试核对推理正文保留行为。demo 中过滤 reasoning 仅用于测试，正式实现直接保留 reasoning 项及其正文。输出专用状态字段不用于控制权限。原始输出保留用于诊断，投影不能覆盖原记录。
+发起下一步请求时，Context 使用 SDK 的 `toResponseInputItems` 组织待回放的输出，保留消息、reasoning.content、调用及结果的顺序。已有压缩检查点时，先使用保存的摘要和近期用户原话，再回放剩余记录。原始输出继续保存在历史中。
 
 服务端联网的 `web_search_call` 在收到 `response.output_item.done` 后保存。后续请求发送到官方服务时，按原顺序回放完整项及其 `kind` 和 `signature`。服务端已经返回执行结果，因此无需配对本地 `function_call_output`。
 
@@ -109,7 +109,7 @@ Responses 的 function 字段位于工具对象顶层。以下仅示意读取工
 1. 保留待回放响应中的 reasoning 项及其正文，不以 summary 或 encrypted_content 替代。
 2. 新用户轮次、界面折叠或重连不删除 Responses 回放所需字段。
 3. 以一个完整模型响应及其全部工具结果为完整消息组；禁止保留孤立调用或结果。
-4. 新请求先校验配对、ID 和类型。缺失必要历史时明确停止，不伪造推理或执行记录；恢复中的未决工具只在上下文中补充“执行结果未知”的配对说明。按当前产品决定不启用摘要。
+4. 新请求先校验配对、ID 和类型。缺失必要历史时明确停止。恢复中的未决工具在上下文中配对“执行结果未知”的说明。
 5. 协议允许补入宿主实际执行的工具记录，但首版不主动使用这一能力，不虚构模型调用。[工具历史说明][A5]
 
 ## 4. 流式处理
@@ -124,8 +124,8 @@ Responses 的 function 字段位于工具对象顶层。以下仅示意读取工
 | output_text.delta / reasoning_text.delta | 更新独立预览缓冲 |
 | function_call_arguments.delta / done | 按输出项聚合参数，done 仍不触发执行 |
 | response.completed | 校验最终 response.status、完整 output 和 usage |
-| response.incomplete | 记录截断或过滤，不执行本次工具 |
-| response.failed | 保存诊断并结束本轮；当前不自动重试，不执行本次工具 |
+| response.incomplete | 保存截断诊断，未执行的工具保存配对结果。生成前明确报上下文超限时进入恢复分支 |
+| response.failed | 保存失败诊断，未执行的工具保存配对结果。生成前明确报上下文超限时进入恢复分支 |
 
 表中省略前缀的事件均以 `response.` 开头。该流以终态事件结束，没有 `data: [DONE]`。连接关闭、item.done 或参数 done 均不能代替最终成功事件。[事件定义][A4]
 
@@ -139,19 +139,19 @@ Responses 的 function 字段位于工具对象顶层。以下仅示意读取工
 - incomplete、failed、断流及本地取消时，已确认完整的项可以回放，未确认的片段留作诊断。尚未执行的本地工具配对未执行结果。
 - usage 缺失标为未知。未知且影响执行的输出类型按协议错误处理，不静默丢弃后继续。
 
-每次重试建立新 attemptId、清空临时缓冲，复用冻结请求；不把新流接在旧流尾部。SDK 设置 `maxRetries: 0`，重试由应用统一管理，避免两层重试叠加。结束、失败和取消时结束事件消费；主动中断时取消 SDK 请求，由 SDK 释放底层连接资源。
+每次重试建立新的 attemptId 和输出缓冲，沿用同一个用户输入边界以及已保存的工具结果。SDK 设置 `maxRetries: 0`，由 Core 按第 5 节的条件恢复请求。主动中断时，SDK 取消请求并释放连接。
 
-运行中引导由 harness 接收并保存，不中止当前 HTTP/SSE 请求，也不修改已经发出的 input。当前完整响应及其工具结果保存后，下一次 `responses.create()` 纳入最新引导，沿用同一轮次、冻结配置和完整历史；没有工具调用但仍有引导时也继续请求。等待区的普通消息则在成功结束后创建新轮次。正式 DeepSeek 的同轮引导和自动续发已通过独立真实联调，详见 [行为与验证](queued-input-and-steering.md)。
+运行中引导由 Tilot 接收并保存。当前完整响应及其工具结果保存后，同一轮的下一步纳入最新引导，并按当时有效的压缩检查点构建上下文。没有工具调用但仍有引导时也继续请求。等待区的普通消息在成功结束后创建新轮次。正式 DeepSeek 的同轮引导和自动续发已通过独立真实联调。 [行为与验证](queued-input-and-steering.md)
 
 ## 5. 上下文管理
 
-2026-10-04 起，按开发者要求取消应用的输入预算、输出上限和安全预留量，不再以 UTF-8 字节数估算并提前拒绝请求。输入包含 instructions、工具 schema、消息、推理和工具结果，Context 完整回放历史并检查配对。
+Context 在发送前估算 `instructions`、工具 schema、历史与图片的输入占用。达到该模型配置容量的 90% 时，Core 调度压缩。用户也可以在输入框发送 `/compact`。压缩摘要和检查点保存在本地，原始聊天与工具记录保留。
 
-不启用摘要或历史裁剪。服务返回 HTTP 错误、response.failed 或 response.incomplete 时，Core 保存失败尝试及已收到的响应对象。生成前明确拒绝官方联网工具时，按上文降级重试。请求体过大时的图片处理见 [图片输入](images.md)。其余错误结束本轮并展示原因。工具自身的分页及输出限制由工具声明和执行器负责。
+模型服务在生成前明确报输入上下文超限时，Core 尝试压缩或裁短工具结果，并对同一步重试一次。若重试遇到可通过卸载旧工具图片恢复的 HTTP 413，可缩小请求体一次。若服务明确拒绝官方联网声明，可在本轮移除声明一次。各项调整沿用已压缩的输入和已保存的工具结果。无法恢复的错误会结束本轮并显示原因。 [图片输入](images.md)
 
-原始历史与当前输入保留。项目上下文加载根目录的 `AGENTS.md` 和 `skills/` 里的技能元数据。模型按需读取技能正文。[上下文与项目技能](context-and-skills.md)
+项目上下文加载根目录 `AGENTS.md` 和 `skills/`。全局技能从 `~/.tilot/skills` 加载。同名时项目技能优先，模型按需读取正文。 [上下文与项目技能](context-and-skills.md)
 
-不发送 truncation 或 context_management 期待服务自动裁剪历史；上下文超限由 API 报错，Agent Core 按现有错误流程结束本轮并保留原始历史。[兼容限制][A4]
+自动压缩使用本地历史和独立摘要请求。模型服务负责执行自己的上下文上限。 [兼容限制][A4]
 
 ## 6. 缓存与费用
 

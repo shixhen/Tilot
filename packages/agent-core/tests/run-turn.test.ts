@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import type { ResponseInputItem } from "openai/resources/responses/responses";
 import { Store } from "@tilot/store";
 import { createResponsesClient } from "@tilot/responses";
 import { runTurn, type TurnEvent } from "@tilot/agent-core";
@@ -1003,7 +1004,7 @@ test("本轮工具结果使上下文达到阈值时压缩旧请求，保留最�
   assert.equal(store.compactions.checkpoint(thread.id)?.throughAttempt, 1);
 });
 
-test("第一批工具结果就超限时以配对的预览继续原轮次，完整工具结果仍可回放", async (context) => {
+test("第一批工具结果超限时保留配对预览，联网降级也沿用该预览", async (context) => {
   for (const mode of ["threshold", "service"] as const) {
     const store = openTestStore(context);
     const project = projectDirectory(context);
@@ -1020,13 +1021,17 @@ test("第一批工具结果就超限时以配对的预览继续原轮次，完�
         if (mode === "service" && requests.length === 2) {
           return Response.json({ error: { code: "context_length_exceeded", message: "Context length exceeded" } }, { status: 400 });
         }
+        if (mode === "service" && requests.length === 3) {
+          return Response.json({ error: { message: "deepseek_web_search is not supported by this model" } }, { status: 400 });
+        }
         return sse(sampleEvents());
       },
     });
     const turn = await runTurn(store, client, { threadId: thread.id, input: "比较两个文件", instructions: "" });
     assert.equal(turn.status, "completed", turn.error ?? "");
-    assert.equal(requests.length, mode === "threshold" ? 2 : 3);
+    assert.equal(requests.length, mode === "threshold" ? 2 : 4);
     const input = requests.at(-1)!.input;
+    if (mode === "service") assert.deepEqual(input, requests[2]!.input);
     assert.deepEqual(input[0], { role: "user", content: "比较两个文件" });
     const calls = input.filter((item) => item.type === "function_call");
     const results = input.filter((item) => item.type === "function_call_output");
@@ -1087,6 +1092,57 @@ test("明确上下文超限只重试一次，普通 400 或已有生成内容的
       assert.equal(attempts[0]!.inputThroughId, attempts[1]!.inputThroughId);
     } else assert.equal(store.compactions.latest(thread.id), undefined);
   }
+});
+
+test("上下文压缩后的重试还可分别降级图片和官方联网，沿用已保存的工具结果", async (context) => {
+  const store = openTestStore(context);
+  const directory = projectDirectory(context);
+  const thread = store.createThread("连续恢复", directory);
+  const old = store.startTurn(thread.id, "早期任务".repeat(4000));
+  store.finishTurn(old.id, "completed");
+  const paths = ["a.png", "b.png"].map((name, index) => {
+    const path = join(directory, name);
+    writeFileSync(path, Buffer.concat([png, Buffer.alloc(2048, index)]));
+    return path;
+  });
+  const requests: { input: ResponseInputItem[]; tools?: { type: string }[] }[] = [];
+  const client = createResponsesClient({ apiKey: "local-test-placeholder" }).withOptions({
+    fetch: async (_url, options) => {
+      requests.push(JSON.parse(String(options?.body)));
+      switch (requests.length) {
+        case 1:
+          return sse(toolEvents(paths.map((path) => ({ name: "view_image", arguments: JSON.stringify({ path }) }))));
+        case 2:
+          return Response.json({ error: { code: "context_length_exceeded", message: "Context length exceeded" } }, { status: 400 });
+        case 4:
+          return new Response("request body too large", { status: 413 });
+        case 5:
+          return Response.json({ error: { message: "deepseek_web_search is not supported by this model" } }, { status: 400 });
+        default:
+          return sse(sampleEvents());
+      }
+    },
+  });
+  const startTool = context.mock.method(store.history, "startTool");
+  const turn = await runTurn(store, client, { threadId: thread.id, input: "比较图片", instructions: "" });
+  assert.equal(turn.status, "completed", turn.error ?? "");
+  assert.equal(requests.length, 6);
+  const [, original, summary, compacted, withoutOlderImage, withoutNativeWeb] = requests;
+  assert.equal(summary!.tools, undefined);
+  assert.match(JSON.stringify(original!.input), /早期任务/);
+  assert.doesNotMatch(JSON.stringify(compacted!.input), /早期任务/);
+  assert.match(JSON.stringify(compacted!.input), /压缩摘要/);
+  const outputParts = (request: typeof requests[number]) => request.input.flatMap((item) =>
+    item.type === "function_call_output" && Array.isArray(item.output) ? [item.output.map((part) => part.type)] : []);
+  assert.deepEqual(outputParts(compacted!), [["input_text", "input_image"], ["input_text", "input_image"]]);
+  assert.deepEqual(outputParts(withoutOlderImage!), [["input_text", "input_text"], ["input_text", "input_image"]]);
+  assert.deepEqual(withoutNativeWeb!.input, withoutOlderImage!.input);
+  assert.ok(withoutOlderImage!.tools?.some((tool) => tool.type === "deepseek_web_search"));
+  assert.ok(withoutNativeWeb!.tools?.every((tool) => tool.type === "function"));
+  assert.equal(startTool.mock.callCount(), 2);
+  const attempts = store.history.listAttempts(turn.id);
+  assert.deepEqual(attempts.map(({ status }) => status), ["completed", "failed", "failed", "failed", "completed"]);
+  assert.equal(new Set(attempts.map(({ inputThroughId }) => inputThroughId)).size, 1);
 });
 
 test("超限重试复用本轮已保存的工具结果，模型返回旧调用标识时不重复执行", async (context) => {

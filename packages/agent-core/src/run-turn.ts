@@ -201,6 +201,7 @@ export async function runTurn(store: Store, client: OpenAI, options: RunTurnOpti
       // 标题与工具配置保持不变，直到对应的兼容性错误要求调整。
       let title = canGenerateTitle && store.hasPendingTitle(thread.id);
       let retriedImage = false;
+      let retriedContext = false;
 
       function prepare(checkpoint?: ContextCheckpoint) {
         options.signal?.throwIfAborted();
@@ -271,21 +272,28 @@ export async function runTurn(store: Store, client: OpenAI, options: RunTurnOpti
         const result = await attempt(prepared);
         try {
           if (result.contextOverflow) {
+            if (retriedContext) return result;
             const reduced = await compactRequest(prepared, true);
-            if (reduced) return attempt(reduced);
-            return result;
+            if (!reduced) return result;
+            prepared = reduced;
+            retriedContext = true;
+            continue;
           }
+          // 兼容性降级沿用当前已压缩的输入，并重新计算图片占用。
+          const source = { ...prepared.source };
           if (result.retryWithoutWeb) {
             useNativeWeb = false;
+            source.tools = localTools;
+            source.tool_choice = localTools.length ? "auto" : "none";
             await options.onEvent?.({ type: "turn.notice", turnId: turn.id,
               message: `DeepSeek 拒绝了官方联网工具，本轮改用现有工具继续。原因：${result.retryWithoutWeb}` });
           } else if (!retriedImage && result.retryImageLimit !== undefined) {
             retriedImage = true;
             imageState.limit = result.retryImageLimit;
             title = false;
+            delete source.title;
           } else return result;
-          prepared = prepare();
-          if (prepared.estimate >= compactThreshold) prepared = (await compactRequest(prepared, false))!;
+          prepared = prepareModelRequest(source, store.images, imageState.limit);
         } catch (error) { return requestFailure(error, options.signal); }
       }
     }
