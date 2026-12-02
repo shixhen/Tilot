@@ -88,6 +88,27 @@ test("实时引导立即显示，重复事件不重添，旧历史不能移除�
   assert.equal(records[0]!.previews[0]!.parts[0]!.text, "仍在生成");
 });
 
+test("编辑预览保持输出顺序，历史刷新不抹掉它，正式结果替换同一张卡片", () => {
+  const running = turn();
+  const attempt: AttemptView = { id: "attempt", turnId: running.id, sequence: 1, inputThroughId: 1, status: "running", error: null,
+    createdAt: 1, finishedAt: null, messages: [], tools: [] };
+  const tool = { id: "provisional", outputIndex: 1, name: "write", arguments: '{"path":"file.ts"}', output: null, running: false };
+  const event = { event: "attempt.updated" as const, threadId: running.threadId, turnId: running.id, seq: 2 };
+  let records = applyEvent([], { event: "turn.started", turn: running, seq: 1 });
+  records = applyEvent(records, { ...event, attempt: { ...attempt, tools: [{ ...tool, inputPending: true }] } });
+  records = applyEvent(records, { ...event, event: "message.delta", seq: 3, itemId: "message", attemptId: attempt.id, outputIndex: 0,
+    contentIndex: 0, kind: "text", delta: "先说明改动" });
+  records = mergeHistory(records, [{ turn: running, inputs: [], attempts: [attempt], previews: [] }]);
+  const html = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(TurnMessages, { record: records[0]! })));
+  assert.match(html, /先说明改动[\s\S]*正在编辑[\s\S]*file\.ts/);
+  const cancelled = applyEvent(records, { event: "turn.finished", turn: { ...running, status: "cancelled" }, seq: 4 });
+  assert.deepEqual(cancelled[0]!.attempts[0]!.tools, []);
+
+  const saved = { ...tool, id: "saved", output: '{"status":"ok"}' };
+  records = applyEvent(records, { ...event, seq: 4, attempt: { ...attempt, tools: [saved] } });
+  assert.deepEqual(records[0]!.attempts[0]!.tools, [saved]);
+});
+
 // 前端更新而旧 Node 服务仍在运行时，缺少新增字段不能让历史渲染白屏。
 test("旧服务未返回 tools 时仍可加载、合并并渲染回答", async () => {
   const savedTurn = { ...turn(), status: "completed" as const };

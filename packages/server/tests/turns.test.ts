@@ -276,14 +276,14 @@ test("停止保留待答组，停止后提交开启新轮次，缺少凭据时�
 
 /** 启动本地模拟模型服务，先发送增量，再由测试决定何时发送终态。 */
 async function mockModel(context: TestContext) {
-  const pending: { response: ServerResponse; id: string }[] = [];
+  const pending: { response: ServerResponse; id: string; sequence: number; streamedCall?: string }[] = [];
   const requests: Record<string, unknown>[] = [];
   const server = createServer((request, response) => {
     let body = "";
     request.setEncoding("utf8").on("data", (chunk: string) => { body += chunk; });
     request.on("end", () => { requests.push(JSON.parse(body) as Record<string, unknown>); });
     const id = `response_${pending.length}`;
-    pending.push({ response, id });
+    pending.push({ response, id, sequence: 5 });
     response.writeHead(200, { "content-type": "text/event-stream" });
     const events = [
       { type: "response.created", response: { id, status: "in_progress", output: [] } },
@@ -301,11 +301,21 @@ async function mockModel(context: TestContext) {
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
+  function streamCall(index: number, delta: string, name?: string): void {
+    const item = pending[index]!;
+    const id = `${item.id}_tool_0`;
+    if (name) {
+      item.streamedCall = id;
+      item.response.write(sse({ type: "response.output_item.added", sequence_number: item.sequence++, output_index: 2,
+        item: { id, type: "function_call", status: "in_progress", call_id: `${item.id}_call_0`, name, arguments: "" } }));
+    }
+    item.response.write(sse({ type: "response.function_call_arguments.delta", sequence_number: item.sequence++, output_index: 2, item_id: id, delta }));
+  }
   /** 为指定请求发送成功或失败终态，完整正文特意比增量长，以验证替换行为。 */
   function finish(index: number, failed = false, calls: { name: string; arguments: string }[] = [], usage?: ResponseUsage, title?: string): void {
-    const { response, id } = pending[index]!;
+    const { response, id, sequence, streamedCall } = pending[index]!;
     if (failed) {
-      response.end(sse({ type: "response.failed", sequence_number: 5, response: { id, status: "failed", output: [], error: { message: "模拟模型失败" }, ...(usage ? { usage } : {}) } }));
+      response.end(sse({ type: "response.failed", sequence_number: sequence, response: { id, status: "failed", output: [], error: { message: "模拟模型失败" }, ...(usage ? { usage } : {}) } }));
       return;
     }
     const output = [
@@ -313,20 +323,51 @@ async function mockModel(context: TestContext) {
       { type: "message", id: `${id}_message`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "答案", annotations: [] }] },
       ...calls.map((call, index) => ({ type: "function_call", id: `${id}_tool_${index}`, call_id: `${id}_call_${index}`, status: "completed", ...call })),
     ];
-    let sequence_number = 5;
+    let sequence_number = sequence;
     for (const [output_index, item] of output.entries()) {
-      if (output_index >= 2) response.write(sse({ type: "response.output_item.added", sequence_number: sequence_number++, output_index, item }));
+      if (output_index >= 2 && item.id !== streamedCall) response.write(sse({ type: "response.output_item.added", sequence_number: sequence_number++, output_index, item }));
       response.write(sse({ type: "response.output_item.done", sequence_number: sequence_number++, output_index, item }));
     }
     response.end(sse({ type: "response.completed", sequence_number, response: { id, status: "completed", output, ...(usage ? { usage } : {}), ...(title === undefined ? {} : { title }) } }));
   }
-  return { baseURL: `http://127.0.0.1:${address.port}`, finish, requests };
+  return { baseURL: `http://127.0.0.1:${address.port}`, finish, requests, streamCall };
 }
 
 /** 编码测试用 SSE 事件，正式模型传输仍由 OpenAI SDK 处理。 */
 function sse(event: Record<string, unknown>): string {
   return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
+
+test("文件路径在参数尚未完成时实时可见，实际写入仍等成功终态", { timeout: 10000 }, async (context) => {
+  const model = await mockModel(context);
+  const session = openSession(context, model.baseURL);
+  const thread = session.store.createThread("实时编辑", session.store.dataDirectory, "full-access");
+  const turnId = await session.start(thread.id, "创建文件");
+  await session.waitFor((event) => "event" in event && event.event === "message.delta" && event.turnId === turnId);
+  const path = "预览.txt";
+  const file = join(session.store.dataDirectory, path);
+  model.streamCall(0, '{"content":"正文里写了 \\"path\\":\\"wrong.txt\\"", "path":"预', "write");
+  const pending = await session.waitFor((event) => "event" in event && event.event === "attempt.updated" && event.turnId === turnId && event.attempt.tools.some((tool) => tool.inputPending));
+  assert.ok("event" in pending && pending.event === "attempt.updated");
+  assert.equal(pending.attempt.tools[0]!.arguments, "{}");
+  model.streamCall(0, '览.txt"');
+  const named = await session.waitFor((event) => "event" in event && event.event === "attempt.updated" && event.turnId === turnId && event.attempt.tools.some((tool) => tool.inputPending && tool.arguments === JSON.stringify({ path })));
+  assert.ok("event" in named && named.event === "attempt.updated");
+  assert.equal(existsSync(file), false);
+  assert.deepEqual(session.store.history.listToolCalls(named.attempt.id), []);
+  const content = '正文里写了 "path":"wrong.txt"';
+  model.streamCall(0, "}");
+  model.finish(0, false, [{ name: "write", arguments: JSON.stringify({ content, path }) }]);
+  const saved = await session.waitFor((event) => "event" in event && event.event === "attempt.updated" && event.turnId === turnId && event.attempt.tools.some((tool) => tool.output !== null));
+  assert.ok("event" in saved && saved.event === "attempt.updated");
+  assert.equal(saved.attempt.tools.length, 1);
+  assert.equal(saved.attempt.tools[0]!.outputIndex, named.attempt.tools[0]!.outputIndex);
+  assert.equal(saved.attempt.tools[0]!.inputPending, undefined);
+  assert.equal(readFileSync(file, "utf8"), content);
+  await session.waitFor((event) => "event" in event && event.event === "message.delta" && event.itemId === "response_1_message");
+  model.finish(1);
+  await session.waitFor((event) => "event" in event && event.event === "turn.finished" && event.turn.id === turnId);
+});
 
 test("继续仅接受最新中断轮次，创建新轮次并统一使用正式提示词", { timeout: 10000 }, async (context) => {
   const model = await mockModel(context);

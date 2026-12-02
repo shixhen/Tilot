@@ -6,6 +6,7 @@ export interface Preview {
   itemId: string;
   parts: MessagePart[];
   complete: boolean;
+  position?: { attemptId: string; outputIndex: number };
 }
 
 /** 单轮界面数据；正式历史和临时预览分开保存。 */
@@ -50,7 +51,7 @@ export function mergeHistory(current: TurnRecord[], history: TurnRecord[]): Turn
   for (const saved of history) {
     const live = records.get(saved.turn.id);
     const turn = live && live.turn.status !== "running" && saved.turn.status === "running" ? live.turn : saved.turn;
-    const attempts = mergeAttempts(live?.attempts ?? [], saved.attempts);
+    const attempts = mergeAttempts(live?.attempts ?? [], saved.attempts, turn.status === "running");
     const persisted = new Set(attempts.flatMap((attempt) => attempt.messages.map((message) => message.itemId)));
     const inputs = new Map(live?.inputs.map((input) => [input.id, input]));
     for (const input of saved.inputs) inputs.set(input.id, input);
@@ -61,7 +62,7 @@ export function mergeHistory(current: TurnRecord[], history: TurnRecord[]): Turn
 }
 
 /** 合并请求快照，旧历史查询不能抹掉较新的工具结果或执行状态。 */
-function mergeAttempts(current: AttemptView[], incoming: AttemptView[]): AttemptView[] {
+function mergeAttempts(current: AttemptView[], incoming: AttemptView[], preservePending = false): AttemptView[] {
   const attempts = new Map(current.map((attempt) => [attempt.id, attempt]));
   for (const attempt of incoming) {
     const previous = attempts.get(attempt.id);
@@ -72,7 +73,7 @@ function mergeAttempts(current: AttemptView[], incoming: AttemptView[]): Attempt
     });
     if (attempt.status === "running") {
       for (const tool of previous?.tools ?? []) {
-        if (tool.hosted && !tools.some((entry) => entry.id === tool.id)) tools.push(tool);
+        if ((tool.hosted || (preservePending && tool.inputPending)) && !tools.some((entry) => entry.outputIndex === tool.outputIndex)) tools.push(tool);
       }
     }
     attempts.set(attempt.id, { ...attempt, tools });
@@ -87,7 +88,13 @@ export function applyEvent(records: TurnRecord[], event: ServerEvent): TurnRecor
   if ("turn" in event) {
     const existing = records.find((record) => record.turn.id === event.turn.id);
     if (!existing) return [...records, { turn: event.turn, inputs: [], attempts: [], previews: [] }];
-    return records.map((record) => record !== existing || (record.turn.status !== "running" && event.turn.status === "running") ? record : { ...record, turn: event.turn });
+    return records.map((record) => {
+      if (record !== existing || (record.turn.status !== "running" && event.turn.status === "running")) return record;
+      const attempts = event.event === "turn.finished" ? record.attempts.map((attempt) => ({ ...attempt,
+        tools: attempt.tools.filter((tool) => !tool.inputPending),
+      })) : record.attempts;
+      return { ...record, turn: event.turn, attempts };
+    });
   }
   return records.map((record) => {
     if (record.turn.id !== event.turnId || record.turn.threadId !== event.threadId) return record;
@@ -122,7 +129,9 @@ export function applyEvent(records: TurnRecord[], event: ServerEvent): TurnRecor
       if (previous?.complete) return record;
       const parts = [...(previous?.parts ?? [])];
       parts[event.contentIndex] = { ...parts[event.contentIndex], kind: event.kind, text: (parts[event.contentIndex]?.text ?? "") + event.delta };
-      preview = { itemId: event.itemId, parts, complete: false };
+      const position = event.attemptId !== undefined && event.outputIndex !== undefined
+        ? { attemptId: event.attemptId, outputIndex: event.outputIndex } : previous?.position;
+      preview = { itemId: event.itemId, parts, complete: false, ...(position ? { position } : {}) };
     }
     if (index < 0) previews.push(preview);
     else previews[index] = preview;

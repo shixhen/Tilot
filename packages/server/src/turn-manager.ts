@@ -8,6 +8,7 @@ import { coversNewHistory, readPrompt } from "@tilot/context";
 import { ApprovalManager } from "./approvals.ts";
 import { McpManager } from "@tilot/tool";
 import { projectWebTool } from "./web-tools.ts";
+import { FileEditPreviews } from "./file-edit-preview.ts";
 
 export interface TurnManagerOptions {
   mcp?: McpManager;
@@ -115,6 +116,7 @@ export class TurnManager {
     const execution: ActiveTurn = { threadId, controller: new AbortController(), done: Promise.resolve() };
     let current: Turn | undefined;
     const pendingWeb = new Map<string, ToolView>();
+    const pendingEdits = new FileEditPreviews();
     execution.done = runTurn(this.store, client, {
       threadId, input, images, signal: execution.controller.signal, mcp: this.mcp,
       ...(this.globalSkillsDirectory ? { globalSkillsDirectory: this.globalSkillsDirectory } : {}),
@@ -143,6 +145,7 @@ export class TurnManager {
           await this.emit({ event: "attempt.updated", threadId, turnId: event.turnId, attempt });
         } else {
           const response = event.event;
+          const editChanged = pendingEdits.update(response);
           const webStarted = response.type === "response.output_item.added" && response.item.type === "web_search_call"
             ? projectWebTool(response.item, response.output_index) : undefined;
           if (response.type === "response.created" || response.type === "response.completed" ||
@@ -150,10 +153,10 @@ export class TurnManager {
           else if (webStarted) pendingWeb.set(webStarted.id, webStarted);
           else if (response.type === "response.output_item.done") pendingWeb.delete(response.item.id!);
           if (event.titleUpdated) await this.emit({ event: "thread.title", threadId });
-          if (webStarted || ["response.created", "response.output_item.done", "response.completed", "response.failed", "response.incomplete", "error"].includes(response.type)) {
+          if (editChanged || webStarted || ["response.created", "response.output_item.done", "response.completed", "response.failed", "response.incomplete", "error"].includes(response.type)) {
             const saved = this.store.history.getAttempt(event.attemptId)!;
             const attempt = listAttemptViews(this.store, event.turnId, saved.sequence - 1, 1)[0]!;
-            attempt.tools.push(...pendingWeb.values());
+            attempt.tools.push(...pendingWeb.values(), ...pendingEdits.views());
             await this.emit({ event: "attempt.updated", threadId, turnId: event.turnId, attempt });
           }
           for (const notification of projectResponseEvent(threadId, event)) await this.emit(notification);
@@ -255,7 +258,8 @@ function projectResponseEvent(threadId: string, notification: Extract<TurnEvent,
   const { event, turnId } = notification;
   if (event.type === "response.output_text.delta" || event.type === "response.reasoning_text.delta" || event.type === "response.refusal.delta") {
     return [{
-      event: "message.delta", threadId, turnId, itemId: event.item_id, contentIndex: event.content_index,
+      event: "message.delta", threadId, turnId, itemId: event.item_id, attemptId: notification.attemptId,
+      outputIndex: event.output_index, contentIndex: event.content_index,
       kind: event.type === "response.reasoning_text.delta" ? "reasoning" : event.type === "response.refusal.delta" ? "refusal" : "text",
       delta: event.delta,
     }];

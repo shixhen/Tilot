@@ -46,7 +46,7 @@ export function createEditTool(workspace: Workspace): Tool {
     access: "write",
     definition: {
       type: "function", name: "edit", strict: false,
-      description: "精确替换 UTF-8 文件中的 1–20 处文本。先读取文件；各项 oldText 必须在同一份原文件中非空、唯一匹配且互不重叠。只兼容 LF/CRLF，空格、引号和 Unicode 仍严格匹配。任一项失败则全部不写入。保留 BOM 和未修改内容；插入文本沿用目标片段首次出现的换行，无换行时沿用文件换行，否则用 LF。写入前检查外部修改；无变化时报错。返回实际差异，diffTruncated 为 true 时差异不完整，不能作为补丁应用。",
+      description: "精确替换 UTF-8 文件中的 1–20 处文本。先读取文件，然后按 path、edits 的顺序生成参数。各项 oldText 必须在同一份原文件中非空、唯一匹配且互不重叠。只兼容 LF/CRLF，空格、引号和 Unicode 仍严格匹配。任一项失败则全部不写入。保留 BOM 和未修改内容；插入文本沿用目标片段首次出现的换行，无换行时沿用文件换行，否则用 LF。写入前检查外部修改；无变化时报错。返回实际差异，diffTruncated 为 true 时差异不完整，不能作为补丁应用。",
       parameters: { type: "object", additionalProperties: false, required: ["path", "edits"], properties: {
         path: { type: "string", description: "相对文件路径或绝对路径；修改权限及审批由宿主决定。" },
         edits: { type: "array", minItems: 1, maxItems: MAX_EDITS, description: "针对原文件的替换列表；不能引用其他项新插入的内容。", items: {

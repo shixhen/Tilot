@@ -1,88 +1,58 @@
 import { useLayoutEffect, useRef } from "react";
 
-type Line = { top: number; bottom: number };
-type Fade = { line: Line; slot: number; animation: Animation };
-type ActiveFades = { node: HTMLDivElement; last: Line; fades: Fade[] };
-const opacityProperties: string[] = [];
-
-function opacityProperty(slot: number): string {
-  const existing = opacityProperties[slot];
-  if (existing) return existing;
-  const name = `--tilot-line-opacity-${slot}`;
-  CSS.registerProperty({ name, syntax: "<number>", inherits: false, initialValue: "1" });
-  opacityProperties.push(name);
-  return name;
-}
-
-/** 同一张遮罩只覆盖正在淡入的几行，浏览器分别播放它们的透明度动画。 */
-function updateMask({ node, fades }: ActiveFades): void {
-  if (!fades.length) {
-    node.style.removeProperty("mask-image");
-    return;
-  }
-  const stops = fades.map(({ line, slot }) =>
-    `#000 0 ${Math.max(0, line.top)}px, rgb(0 0 0 / var(${opacityProperty(slot)})) 0 ${line.bottom}px`,
-  );
-  node.style.maskImage = `linear-gradient(${stops.join(", ")}, #000 0)`;
-}
-
-function lastTextRect(element: HTMLElement): Line | undefined {
+function lastTextRect(element: HTMLElement, range: Range) {
   const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-  const range = element.ownerDocument.createRange();
   for (let node = walker.lastChild() as Text | null; node; node = walker.previousNode() as Text | null) {
     const end = node.data.trimEnd().length;
     if (!end) continue;
     range.setStart(node, end - 1);
     range.setEnd(node, end);
     const rect = range.getBoundingClientRect();
-    if (!rect.width || !rect.height) continue;
-    const lineHeight = parseFloat(getComputedStyle(node.parentElement!).lineHeight);
-    const padding = Number.isFinite(lineHeight) ? Math.max(0, (lineHeight - rect.height) / 2) : 0;
-    const origin = element.getBoundingClientRect().top;
-    return { top: rect.top - origin - padding, bottom: rect.bottom - origin + padding };
+    if (rect.width && rect.height) return { rect, parent: node.parentElement! };
   }
 }
 
-/** 补字时沿用同一行的动画，换行时旧行继续播放。 */
+/** 每条新行独立淡入，补字时保持原动画。只绘制该行大小的覆盖层。 */
 export function useStreamLineFade(text: string, streaming: boolean) {
-  const element = useRef<HTMLDivElement>(null);
-  const active = useRef<ActiveFades | null>(null);
-  useLayoutEffect(() => () => {
-    const state = active.current;
-    if (!state) return;
-    for (const fade of state.fades) fade.animation.cancel();
-    state.node.style.removeProperty("mask-image");
-    active.current = null;
+  const content = useRef<HTMLDivElement>(null);
+  const layer = useRef<HTMLDivElement>(null);
+  const range = useRef<Range | null>(null);
+  const last = useRef<{ top: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    const overlays = layer.current;
+    return () => { overlays?.replaceChildren(); };
   }, []);
   useLayoutEffect(() => {
-    if (!streaming) return;
+    if (!streaming) {
+      last.current = null;
+      range.current = null;
+      return;
+    }
     const frame = requestAnimationFrame(() => {
-      const node = element.current;
-      if (!node || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-      const line = lastTextRect(node);
-      if (!line) return;
-      const previous = active.current;
-      if (previous?.node === node && Math.abs(line.top - previous.last.top) < (line.bottom - line.top) / 2) return;
-      const state = previous?.node === node ? previous : { node, last: line, fades: [] };
-      state.last = line;
-      let slot = 0;
-      while (state.fades.some((fade) => fade.slot === slot)) slot++;
-      const property = opacityProperty(slot);
-      const animation = node.animate([
-        { [property]: "0.3" },
-        { [property]: "1" },
-      ], { duration: 160, easing: "ease-out" });
-      const fade = { line, slot, animation };
-      state.fades.push(fade);
-      state.fades.sort((a, b) => a.line.top - b.line.top);
-      active.current = state;
-      updateMask(state);
-      animation.onfinish = () => {
-        state.fades = state.fades.filter((item) => item !== fade);
-        updateMask(state);
-      };
+      const prose = content.current;
+      const overlays = layer.current;
+      if (!prose || !overlays || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      range.current ??= prose.ownerDocument.createRange();
+      const target = lastTextRect(prose, range.current);
+      if (!target) return;
+      const { top: origin, width } = prose.getBoundingClientRect();
+      const top = target.rect.top - origin;
+      const previous = last.current;
+      if (previous && Math.abs(width - previous.width) < 1 && Math.abs(top - previous.top) < target.rect.height / 2) return;
+      if (previous && (Math.abs(width - previous.width) >= 1 || top < previous.top)) overlays.replaceChildren();
+      last.current = { top, width };
+
+      const lineHeight = parseFloat(getComputedStyle(target.parent).lineHeight);
+      const padding = Number.isFinite(lineHeight) ? Math.max(0, (lineHeight - target.rect.height) / 2) : 0;
+      const overlay = prose.ownerDocument.createElement("div");
+      overlay.className = "stream-line-fade";
+      overlay.style.top = `${top - padding}px`;
+      overlay.style.height = `${target.rect.height + 2 * padding}px`;
+      overlays.append(overlay);
+      const animation = overlay.animate([{ opacity: 0.7 }, { opacity: 0 }], { duration: 160, easing: "ease-out" });
+      animation.onfinish = () => overlay.remove();
     });
     return () => cancelAnimationFrame(frame);
   }, [text, streaming]);
-  return element;
+  return { content, layer };
 }

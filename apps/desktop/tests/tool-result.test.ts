@@ -70,14 +70,27 @@ test("旧 edit 历史显示路径、状态和原始结果，错误优先显示�
   const html = renderToStaticMarkup(createElement(ToolCall, { active: false, tool: {
     id: "old", outputIndex: 0, name: "edit", arguments: argumentsJson, output: JSON.stringify(result), running: false,
   } }));
-  assert.match(html, /编辑文件/);
+  assert.match(html, /已编辑/);
   assert.match(html, /old.ts/);
-  assert.match(html, /已完成/);
+  assert.doesNotMatch(html, /正在编辑/);
   const failed = render("edit", { status: "error", error: "重新读取文件", data: { diff: "无效差异" } });
   assert.match(failed, /重新读取文件/);
   assert.doesNotMatch(failed, /无效差异/);
   assert.match(render("read", { status: "ok", data: { content: "<img src=x>" } }), /&lt;img src=x&gt;/);
   assert.match(render("shell", { status: "ok", data: { output: "shell 内容" } }), /shell 内容/);
+});
+
+test("写入和编辑在参数生成期显示正在编辑，保存成功后才显示已编辑", () => {
+  for (const name of ["write", "edit"]) {
+    const tool = { id: "tool", outputIndex: 0, name, arguments: '{"path":"code.ts"}', output: null, running: false };
+    const pending = renderToStaticMarkup(createElement(ToolCall, { active: true, tool: { ...tool, inputPending: true } }));
+    assert.match(pending, /正在编辑/);
+    assert.match(pending, /code\.ts/);
+    assert.doesNotMatch(pending, /已编辑/);
+    const failed = renderToStaticMarkup(createElement(ToolCall, { active: false, tool: { ...tool, output: '{"status":"not_executed"}' } }));
+    assert.match(failed, /未执行/);
+    assert.doesNotMatch(failed, /已编辑/);
+  }
 });
 
 test("命令卡片预览实时输出并转义 HTML，日志读取和日志失败有明确状态", () => {

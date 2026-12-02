@@ -207,6 +207,8 @@ export interface ResponseMetrics {
 /** 工具展示记录；结果为空时尚未保存结果，不代表可以重新执行。 */
 export interface ToolView {
   hosted?: true;
+  /** 本地工具参数仍在生成，仅作实时展示。 */
+  inputPending?: true;
   images?: ImageRef[];
   id: string;
   outputIndex: number;
@@ -234,7 +236,7 @@ export type TurnNotification =
   | ({ event: "tool.progress"; threadId: string; turnId: string; attemptId: string; toolId: string } & ToolOutputPreview)
   | { event: "turn.started" | "turn.finished"; turn: Turn }
   | { event: "turn.input"; threadId: string; turnId: string; input: TurnInput }
-  | { event: "message.delta"; threadId: string; turnId: string; itemId: string; contentIndex: number; kind: TextKind; delta: string }
+  | { event: "message.delta"; threadId: string; turnId: string; itemId: string; attemptId?: string; outputIndex?: number; contentIndex: number; kind: TextKind; delta: string }
   | { event: "message.timing"; threadId: string; turnId: string; timing: ReasoningTiming }
   | { event: "message.completed"; threadId: string; turnId: string; itemId: string; outputIndex: number; parts: MessagePart[] };
 

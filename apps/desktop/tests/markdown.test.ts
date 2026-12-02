@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
 import { MessageMarkdown, webURL } from "../src/workspace/markdown.tsx";
 import { markdownBlockStarts, normalizeMathDelimiters } from "../src/workspace/math.ts";
 
@@ -30,6 +31,69 @@ test("流式 Markdown 整行淡入沿用原有结构，保留表格与组合字�
   const streaming = renderToStaticMarkup(createElement(MessageMarkdown, { text, streaming: true }));
   assert.match(streaming, /<td>已连接 e\u0301 👩‍💻<\/td>/);
   assert.equal(streaming, renderToStaticMarkup(createElement(MessageMarkdown, { text })));
+});
+
+test("同一行补字沿用淡入，新行出现时前一行继续播放", async (context) => {
+  const { window: win } = new JSDOM('<div id="root"></div>');
+  let frame: FrameRequestCallback | undefined;
+  const browser = {
+    window: win, document: win.document, NodeFilter: win.NodeFilter,
+    getComputedStyle: win.getComputedStyle, IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: (callback: FrameRequestCallback) => { frame = callback; return 1; },
+    cancelAnimationFrame: () => { frame = undefined; },
+  };
+  const globals = Object.entries(browser).map(([key, value]) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    return { key, previous };
+  });
+  let lineTop = 0;
+  let reducedMotion = false;
+  const animations: Animation[] = [];
+  Object.defineProperty(win, "matchMedia", { value: () => ({ matches: reducedMotion }) });
+  Object.defineProperty(win.Range.prototype, "getBoundingClientRect", {
+    value: () => new win.DOMRect(0, lineTop, 10, 20),
+  });
+  context.mock.method(win.HTMLElement.prototype, "getBoundingClientRect", () => new win.DOMRect(0, 0, 500, 100));
+  Object.defineProperty(win.HTMLElement.prototype, "animate", { value: () => {
+    const animation = { onfinish: null } as Animation;
+    animations.push(animation);
+    return animation;
+  } });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(win.document.getElementById("root")!);
+  context.after(async () => {
+    await act(async () => root.unmount());
+    win.close();
+    for (const { key, previous } of globals) {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  async function render(text: string): Promise<void> {
+    await act(async () => root.render(createElement(MessageMarkdown, { text, streaming: true })));
+    frame?.(0);
+  }
+  const fades = () => win.document.querySelectorAll(".stream-line-fade");
+  await render("正在");
+  const first = fades()[0];
+  assert.ok(first);
+  await render("正在思考");
+  assert.equal(animations.length, 1);
+  assert.equal(fades()[0], first);
+
+  lineTop = 22;
+  await render("正在思考\n下一行");
+  assert.equal(fades().length, 2);
+  assert.equal(fades()[0], first);
+  animations[0]!.onfinish?.call(animations[0]!, new win.Event("finish") as AnimationPlaybackEvent);
+  assert.equal(fades().length, 1);
+  assert.notEqual(fades()[0], first);
+
+  reducedMotion = true;
+  lineTop = 44;
+  await render("正在思考\n下一行\n继续");
+  assert.equal(animations.length, 2);
 });
 
 test("流式分块保留列表、未闭合代码和跨段公式的上下文", () => {

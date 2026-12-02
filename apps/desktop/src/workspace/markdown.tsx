@@ -68,35 +68,41 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, separated }: { text: s
     urlTransform={(url, key, node) => key === "src" && node.tagName === "img" ? url : webURL(url)} components={components}>{markdown}</Markdown></>;
 });
 
-type MarkdownPrefix = { source: string; blocks: { start: number; text: string }[] };
-const emptyPrefix: MarkdownPrefix = { source: "", blocks: [] };
+type MarkdownPrefix = { source: string; scannedLines: string; blocks: { start: number; text: string }[] };
+const emptyPrefix: MarkdownPrefix = { source: "", scannedLines: "", blocks: [] };
 
 /** 渲染 GFM 和公式。流式追加时，已解析的 Markdown 块由 React 复用。 */
 export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, autoLoadImages = true }: { text: string; streaming?: boolean; autoLoadImages?: boolean }) {
   const deferredText = useDeferredValue(text);
   const displayed = streaming ? deferredText : text;
-  const content = useStreamLineFade(displayed, streaming);
+  const { content, layer } = useStreamLineFade(displayed, streaming);
   const [prefix, setPrefix] = useState(emptyPrefix);
   // 引用和脚注定义可能改写前面的块，存在定义时按全文解析。
+  const hasDefinitions = displayed.includes("]:");
+  const previous = !hasDefinitions && displayed.startsWith(prefix.source) ? prefix : emptyPrefix;
+  // 分块只在新的一行写完后检查。末行仍按实时 Markdown 渲染。
+  const completeLines = streaming && !hasDefinitions ? displayed.slice(0, displayed.lastIndexOf("\n") + 1) : "";
   const stable = useMemo(() => {
-    if (displayed.includes("]:")) return emptyPrefix;
-    const previous = displayed.startsWith(prefix.source) ? prefix : emptyPrefix;
+    if (!completeLines || completeLines === previous.scannedLines) return previous;
     const base = previous.source.length;
-    const starts = streaming ? markdownBlockStarts(displayed.slice(base)) : [];
+    const starts = markdownBlockStarts(completeLines.slice(base));
     if (!starts.length) return previous;
     let offset = base;
     const blocks = starts.map((start) => {
       const next = base + start;
-      const block = { start: offset, text: displayed.slice(offset, next) };
+      const block = { start: offset, text: completeLines.slice(offset, next) };
       offset = next;
       return block;
     });
-    return { source: displayed.slice(0, offset), blocks: [...previous.blocks, ...blocks] };
-  }, [displayed, prefix, streaming]);
+    return { source: completeLines.slice(0, offset), scannedLines: completeLines, blocks: [...previous.blocks, ...blocks] };
+  }, [completeLines, previous]);
   if (stable !== prefix) setPrefix(stable);
   const tailStart = stable.source.length;
-  return <div ref={content} className="message-prose"><AutoLoadImages.Provider value={autoLoadImages}>
-    {[...stable.blocks, { start: tailStart, text: displayed.slice(tailStart) }].map((block) =>
-      <MarkdownBlock key={block.start} text={block.text} separated={block.start > 0} />)}
-  </AutoLoadImages.Provider></div>;
+  return <div className="relative isolate">
+    <div ref={content} className="message-prose"><AutoLoadImages.Provider value={autoLoadImages}>
+      {[...stable.blocks, { start: tailStart, text: displayed.slice(tailStart) }].map((block) =>
+        <MarkdownBlock key={block.start} text={block.text} separated={block.start > 0} />)}
+    </AutoLoadImages.Provider></div>
+    <div ref={layer} className="stream-line-fades" aria-hidden="true" />
+  </div>;
 });

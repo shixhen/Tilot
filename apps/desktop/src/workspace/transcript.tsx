@@ -12,6 +12,7 @@ import { ElapsedTime, formatDuration } from "./elapsed-time";
 import { hasSelection, useAutoDisclosure } from "../hooks/use-auto-disclosure";
 import { ImageGallery } from "./images";
 import { WebSources } from "./web-sources";
+import { ShimmerText } from "./shimmer-text";
 
 export { formatDuration } from "./elapsed-time";
 
@@ -20,7 +21,7 @@ type Entry =
   | { kind: "input"; input: TurnInput }
   | { kind: "message"; key: string; parts: MessagePart[]; time: number | null }
   | { kind: "reasoning"; key: string; part: MessagePart }
-  | { kind: "tool"; tool: ToolView };
+  | { kind: "tool"; key: string; tool: ToolView };
 
 type ProcessEntry = Extract<Entry, { kind: "reasoning" | "tool" }>;
 type TranscriptBlock = Exclude<Entry, ProcessEntry> | {
@@ -37,7 +38,7 @@ export function formatTime(time: number, now = Date.now()): string {
 }
 
 /** 思考默认紧凑预览，手动展开可滚动回看全文，离开底部后停止跟随增量。 */
-function Reasoning({ text, live, timing }: { text: string; live: boolean; timing?: TextTiming | undefined }) {
+const Reasoning = memo(function Reasoning({ text, live, timing }: { text: string; live: boolean; timing?: TextTiming | undefined }) {
   const { open, onOpenChange, content } = useAutoDisclosure(live);
   const [compact, setCompact] = useState(live);
   const box = useRef<HTMLDivElement>(null);
@@ -61,7 +62,7 @@ function Reasoning({ text, live, timing }: { text: string; live: boolean; timing
     if (value) setCompact(false);
   }} className="text-sm text-muted-foreground">
     <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-      <span className={live ? "shimmer-text" : undefined}>{live ? "正在思考" : "思考"}</span>
+      <ShimmerText active={live}>{live ? "正在思考" : "思考"}</ShimmerText>
       <ElapsedTime startedAt={timing?.startedAt} durationMs={timing?.durationMs} running={live} />
       <ChevronRight className="disclosure-icon size-3.5 transition-transform group-data-[state=open]:rotate-90" />
     </CollapsibleTrigger>
@@ -75,7 +76,7 @@ function Reasoning({ text, live, timing }: { text: string; live: boolean; timing
       </div>
     </CollapsibleContent>
   </Collapsible>;
-}
+});
 
 /** 正文和拒绝信息独立展示；思考另放在过程块里。 */
 function MessageParts({ parts, live }: { parts: MessagePart[]; live: boolean }) {
@@ -93,7 +94,7 @@ function ProcessBlock({ block, live, children }: { block: Extract<TranscriptBloc
   const tools = block.entries.length - thoughts;
   return <Collapsible open={open} onOpenChange={onOpenChange} className="group/process min-w-0" data-process={block.key}>
     <CollapsibleTrigger className="flex items-end gap-1.5 rounded-sm text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-      <span className={live ? "shimmer-text" : undefined}>{live ? "正在思考" : tools > 0 ? "已运行命令" : "已完成思考"}</span>
+      <ShimmerText active={live}>{live ? "正在思考" : tools > 0 ? "已运行命令" : "已完成思考"}</ShimmerText>
       {tools > 0 && <span className="text-xs">{thoughts > 0 && `${thoughts} 次思考 · `}{tools} 次工具调用</span>}
       <ChevronRight className="disclosure-icon size-3.5 self-center transition-transform group-data-[state=open]/process:rotate-90" />
     </CollapsibleTrigger>
@@ -148,19 +149,23 @@ function listEntries(record: TurnRecord): Entry[] {
       if (input.id > throughId && input.id <= attempt.inputThroughId) entries.push({ kind: "input", input });
     }
     throughId = attempt.inputThroughId;
-    for (const item of [...attempt.messages, ...attempt.tools].sort((a, b) => a.outputIndex - b.outputIndex)) {
+    const previews = record.previews.flatMap((preview) => preview.position?.attemptId === attempt.id
+      ? [{ ...preview, outputIndex: preview.position.outputIndex }] : []);
+    for (const item of [...attempt.messages, ...attempt.tools, ...previews].sort((a, b) => a.outputIndex - b.outputIndex)) {
       if ("parts" in item) appendMessage(item.itemId, item.parts, attempt.finishedAt);
-      else entries.push({ kind: "tool", tool: item });
+      else entries.push({ kind: "tool", key: `tool-${attempt.id}-${item.outputIndex}`, tool: item });
     }
   }
   for (const input of record.inputs) if (input.id > throughId) entries.push({ kind: "input", input });
-  for (const preview of record.previews) appendMessage(preview.itemId, preview.parts, record.turn.finishedAt);
+  for (const preview of record.previews) {
+    if (!record.attempts.some((attempt) => attempt.id === preview.position?.attemptId)) appendMessage(preview.itemId, preview.parts, record.turn.finishedAt);
+  }
   return entries;
 }
 
 /** 条目的稳定 key。 */
 function entryKey(entry: Entry): string {
-  return entry.kind === "input" ? `input-${entry.input.id}` : entry.kind === "tool" ? `tool-${entry.tool.id}` : entry.key;
+  return entry.kind === "input" ? `input-${entry.input.id}` : entry.key;
 }
 
 /** 按正文及用户输入分隔过程块，跨模型请求合并，key 不随流式内容或工具状态变化。 */

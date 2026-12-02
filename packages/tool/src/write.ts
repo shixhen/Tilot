@@ -12,7 +12,7 @@ export function createWriteTool(workspace: Workspace): Tool {
     access: "write",
     definition: {
       type: "function", name: "write", strict: false,
-      description: "以 UTF-8 创建或完整覆盖文件，自动创建父目录。覆盖已有文件前先读取。支持相对路径和绝对路径，相对路径从对话工作目录开始。能否修改及是否需要审批由宿主权限决定。",
+      description: "以 UTF-8 创建或完整覆盖文件，自动创建父目录。覆盖已有文件前先读取。先生成 path 参数，再生成 content。支持相对路径和绝对路径，相对路径从对话工作目录开始。能否修改及是否需要审批由宿主权限决定。",
       parameters: { type: "object", additionalProperties: false, required: ["path", "content"], properties: {
         path: { type: "string", description: "相对文件路径或绝对路径。" },
         content: { type: "string", description: "完整文件内容，以 UTF-8 原样保存；空字符串会清空文件。" },

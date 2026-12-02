@@ -108,17 +108,40 @@
 }
 .collapsible-motion[data-state="open"] { grid-template-rows: 1fr; }
 
-/* 运行中的状态文字：一道亮光从左向右扫过灰色文字。 */
-.shimmer-text {
-  color: transparent;
-  background: linear-gradient(90deg, var(--muted-foreground) 40%, var(--foreground) 50%, var(--muted-foreground) 60%) 0 0 / 300% 100%;
-  background-clip: text;
-  animation: shimmer 2s linear infinite;
+/* 亮带在合成层移动 1.2 秒，移出文字后停 2 秒，亮字同步抵消位移。 */
+.shimmer-text { position: relative; overflow: clip; color: var(--muted-foreground); }
+.shimmer-band, .shimmer-band::before {
+  animation-duration: 3.2s;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
 }
-@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.shimmer-band {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mask-image: linear-gradient(90deg, transparent 20%, #000 50%, transparent 80%);
+  animation-name: shimmer-sweep;
+}
+.shimmer-band::before {
+  display: block;
+  content: attr(data-label);
+  color: var(--foreground);
+  animation-name: shimmer-align;
+}
+@keyframes shimmer-sweep {
+  from { transform: translateX(-80%); }
+  37.5%, to { transform: translateX(80%); }
+}
+@keyframes shimmer-align {
+  from { transform: translateX(80%); }
+  37.5%, to { transform: translateX(-80%); }
+}
 
 /* 正文沿用侧栏 text-sm 字号，标题和代码适当缩小，保留阅读层级。 */
 .message-prose { font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; min-width: 0; }
+.stream-line-fades { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: clip; }
+.stream-line-fade { position: absolute; inset-inline: 0; contain: paint; background: var(--background); }
 .message-prose > :first-child { margin-top: 0; }
 .message-prose > :last-child { margin-bottom: 0; }
 .message-prose p { margin-block: 16px; }
@@ -152,4 +175,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+  .stream-line-fades, .shimmer-band { display: none; }
 }
