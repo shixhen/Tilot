@@ -73,7 +73,7 @@ test("思考计时不被后续增量抹掉，取消历史可补齐终止耗时�
   const resumed = { ...records[0]!, turn: running };
   const open = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(TurnMessages, { record: resumed })));
   assert.match(open, /耗时 1.3s/);
-  assert.match(open, /<span>思考<\/span>/);
+  assert.match(open, />思考<\/span>/);
 });
 
 test("实时引导立即显示，重复事件不重添，旧历史不能移除新输入或覆盖流式内容", () => {

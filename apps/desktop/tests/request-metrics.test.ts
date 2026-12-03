@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { AttemptView, ResponseMetrics, ToolView } from "@tilot/protocol";
 import type { Request } from "../src/client.ts";
 import { applyEvent, loadConversation, mergeHistory, type TurnRecord } from "../src/conversation.ts";
-import { getContextTokens, getRequestMetrics, getTurnMetrics } from "../src/request-metrics.ts";
-import { MetricsDetails } from "../src/workspace/message-actions.tsx";
+import { getContextTokens, getConversationMetrics, getRequestMetrics, getTurnMetrics } from "../src/request-metrics.ts";
+import { ConversationMetricsButton, MetricsDetails } from "../src/workspace/usage-tooltip.tsx";
 import { TurnMessages } from "../src/workspace/transcript.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 
@@ -64,6 +64,45 @@ test("整轮累计全部模型请求，同一请求的思考、消息及工具�
   assert.match(html, /联网次数<\/dt><dd[^>]*>3<\/dd>/);
   assert.match(html, /本轮费用<\/dt><dd[^>]*>¥0\.0008726<\/dd>/);
   assert.match(html, /23\.1 token\/s/);
+});
+
+test("对话累计汇总各轮原始请求的总 token 和费用，运行中及缺失数据明确标注", () => {
+  const first = record([attempt(1, { webToolCalls: 2 })]);
+  const second = record([
+    { ...attempt(1, { inputTokens: 300, cachedTokens: 90, outputTokens: 80, firstTokenMs: 500, durationMs: 3500, webToolCalls: 1 }),
+      id: "second-1", turnId: "second", createdAt: 11050, status: "failed" },
+    { ...attempt(2), id: "second-2", turnId: "second", status: "running" },
+  ]);
+  second.turn = { ...second.turn, id: "second", sequence: 2, createdAt: 10000, status: "running" };
+  const records = [first, second];
+  const metrics = getConversationMetrics(records);
+  assert.equal(metrics.turnCount, 2);
+  assert.equal(metrics.requestCount, 3);
+  assert.equal(metrics.finishedRequestCount, 2);
+  assert.equal(metrics.averageFirstTokenMs, 1000);
+  assert.equal(metrics.tokensPerSecond, 25);
+  const html = renderToStaticMarkup(createElement(MetricsDetails, { metrics }));
+  assert.match(html, /对话累计用量/);
+  assert.match(html, /对话轮次<\/dt><dd[^>]*>2<\/dd>/);
+  assert.match(html, /总 token<\/dt><dd[^>]*>500<\/dd>/);
+  assert.match(html, /缓存命中率<\/dt><dd[^>]*>38%<\/dd>/);
+  assert.match(html, /联网次数<\/dt><dd[^>]*>3<\/dd>/);
+  assert.match(html, /累计费用<\/dt><dd[^>]*>¥0\.000653<\/dd>/);
+  assert.match(html, /已汇总 2 次已结束请求/);
+
+  const oldAttempt = { ...attempt(1), id: "old-1", turnId: "old" };
+  delete oldAttempt.metrics;
+  const old = record([oldAttempt]);
+  old.turn = { ...old.turn, id: "old", sequence: 3 };
+  const incomplete = renderToStaticMarkup(createElement(MetricsDetails, { metrics: getConversationMetrics([...records, old]) }));
+  assert.match(incomplete, /总 token<\/dt><dd[^>]*>暂无数据<\/dd>/);
+  assert.match(incomplete, /累计费用<\/dt><dd[^>]*>暂无数据<\/dd>/);
+  assert.match(incomplete, /平均首 token 耗时基于 2 个有计时的轮次/);
+  assert.match(incomplete, /1 次请求缺少部分用量/);
+
+  const button = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(ConversationMetricsButton, { records, loading: false })));
+  assert.match(button, /aria-label="对话累计用量"/);
+  assert.doesNotMatch(button, /总 token/);
 });
 
 test("失败、截断、取消和中断的已返回用量均计入，汇总函数只依赖原始请求集合", () => {

@@ -70,8 +70,8 @@ test("同一行补字沿用淡入，新行出现时前一行继续播放", async
       else Reflect.deleteProperty(globalThis, key);
     }
   });
-  async function render(text: string): Promise<void> {
-    await act(async () => root.render(createElement(MessageMarkdown, { text, streaming: true })));
+  async function render(text: string, characterReveal = false): Promise<void> {
+    await act(async () => root.render(createElement(MessageMarkdown, { text, streaming: true, characterReveal })));
     frame?.(0);
   }
   const fades = () => win.document.querySelectorAll(".stream-line-fade");
@@ -94,6 +94,32 @@ test("同一行补字沿用淡入，新行出现时前一行继续播放", async
   lineTop = 44;
   await render("正在思考\n下一行\n继续");
   assert.equal(animations.length, 2);
+
+  await render("已有", true);
+  await render("已有新字", true);
+  const letters = () => [...win.document.querySelectorAll<HTMLElement>(".stream-character")];
+  const firstBatch = letters();
+  assert.deepEqual(firstBatch.map((letter) => letter.textContent), ["新", "字"]);
+  assert.deepEqual(firstBatch.map((letter) => letter.style.animationDelay), ["0ms", "12ms"]);
+  await render("已有新字再次", true);
+  assert.deepEqual(letters().map((letter) => letter.textContent), ["再", "次"]);
+  assert.notEqual(letters()[0], firstBatch[0]);
+  assert.equal(win.document.querySelector(".message-prose")?.textContent, "已有新字再次");
+});
+
+test("思考逐字动画只包装少量新字，保留 Markdown、完整字形和公式", () => {
+  const text = `${"旧内容".repeat(350)}\n\n${"最新".repeat(26)} **新的 e\u0301🚄** $x^2$`;
+  const html = renderToStaticMarkup(createElement(MessageMarkdown, { text, streaming: true, characterReveal: true }));
+  const { window } = new JSDOM(html);
+  try {
+    const letters = [...window.document.querySelectorAll(".stream-character")];
+    assert.ok(letters.length <= 48);
+    assert.ok(letters.every((letter) => !letter.textContent?.includes("旧")));
+    assert.deepEqual(letters.slice(-2).map((letter) => letter.textContent), ["e\u0301", "🚄"]);
+    assert.equal(window.document.querySelector("strong")?.textContent, "新的 e\u0301🚄");
+    assert.ok(window.document.querySelector(".katex math"));
+    assert.equal(window.document.querySelector(".katex .stream-character"), null);
+  } finally { window.close(); }
 });
 
 test("流式分块保留列表、未闭合代码和跨段公式的上下文", () => {

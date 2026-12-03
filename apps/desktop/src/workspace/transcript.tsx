@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, CircleAlert, Square } from "lucide-react";
 import { Button } from "../components/ui/button";
 import type { MessagePart, TextTiming, ToolView, Turn, TurnInput } from "@tilot/protocol";
@@ -6,7 +6,7 @@ import type { TurnRecord } from "../conversation";
 import { getTurnMetrics, type TurnMetrics } from "../request-metrics";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
 import { MessageMarkdown } from "./markdown";
-import { ToolCall } from "./tool-call";
+import { describeTool, ToolActionIcon, ToolCall } from "./tool-call";
 import { MessageActions } from "./message-actions";
 import { ElapsedTime, formatDuration } from "./elapsed-time";
 import { hasSelection, useAutoDisclosure } from "../hooks/use-auto-disclosure";
@@ -37,8 +37,12 @@ export function formatTime(time: number, now = Date.now()): string {
   return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
 }
 
+function reasoningLabel(thinking: boolean): string {
+  return thinking ? "正在思考" : "思考";
+}
+
 /** 思考默认紧凑预览，手动展开可滚动回看全文，离开底部后停止跟随增量。 */
-const Reasoning = memo(function Reasoning({ text, live, timing }: { text: string; live: boolean; timing?: TextTiming | undefined }) {
+const Reasoning = memo(function Reasoning({ text, live, timing, reveal }: { text: string; live: boolean; timing?: TextTiming | undefined; reveal: boolean }) {
   const { open, onOpenChange, content } = useAutoDisclosure(live);
   const [compact, setCompact] = useState(live);
   const box = useRef<HTMLDivElement>(null);
@@ -62,7 +66,7 @@ const Reasoning = memo(function Reasoning({ text, live, timing }: { text: string
     if (value) setCompact(false);
   }} className="text-sm text-muted-foreground">
     <CollapsibleTrigger className="group flex items-center gap-1 rounded-sm outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-      <ShimmerText active={live}>{live ? "正在思考" : "思考"}</ShimmerText>
+      <ShimmerText active={live} reveal={reveal}>{reasoningLabel(live)}</ShimmerText>
       <ElapsedTime startedAt={timing?.startedAt} durationMs={timing?.durationMs} running={live} />
       <ChevronRight className="disclosure-icon size-3.5 transition-transform group-data-[state=open]:rotate-90" />
     </CollapsibleTrigger>
@@ -72,7 +76,7 @@ const Reasoning = memo(function Reasoning({ text, live, timing }: { text: string
         const node = event.currentTarget;
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 16;
       }} className={`mt-2 border-l-2 pl-4 ${compact ? "max-h-36 overflow-hidden mask-t-from-75%" : "max-h-72 overflow-auto"}`}>
-        <MessageMarkdown text={text} streaming={live && open} autoLoadImages={false} />
+        <MessageMarkdown text={text} streaming={live && open} autoLoadImages={false} characterReveal />
       </div>
     </CollapsibleContent>
   </Collapsible>;
@@ -92,10 +96,19 @@ function ProcessBlock({ block, live, children }: { block: Extract<TranscriptBloc
   const { open, onOpenChange, content } = useAutoDisclosure(live);
   const thoughts = block.entries.filter((entry) => entry.kind === "reasoning").length;
   const tools = block.entries.length - thoughts;
+  // 优先显示正在执行的工具，完成后保留最新动作，直到下一项到来。
+  const current = live ? block.entries.findLast((entry) => entry.kind === "tool" && entry.tool.running && entry.tool.output === null)
+    ?? block.entries.at(-1) : undefined;
+  const tool = current?.kind === "tool" ? current.tool : undefined;
+  const action = useMemo(() => tool ? describeTool(tool, true) : undefined, [tool]);
+  const thinking = !current || (current.kind === "reasoning" && current.part.timing?.durationMs == null);
+  const label = live ? action?.label ?? reasoningLabel(thinking) : tools > 0 ? "已运行命令" : "已完成思考";
+  const actionKey = current?.key;
   return <Collapsible open={open} onOpenChange={onOpenChange} className="group/process min-w-0" data-process={block.key}>
-    <CollapsibleTrigger className="flex items-end gap-1.5 rounded-sm text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-      <ShimmerText active={live}>{live ? "正在思考" : tools > 0 ? "已运行命令" : "已完成思考"}</ShimmerText>
-      {tools > 0 && <span className="text-xs">{thoughts > 0 && `${thoughts} 次思考 · `}{tools} 次工具调用</span>}
+    <CollapsibleTrigger className="flex max-w-full min-w-0 items-end gap-1.5 rounded-sm text-left text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+      {action && <ToolActionIcon icon={action.icon} busy={action.busy} />}
+      <ShimmerText key={actionKey} active={live && (action?.busy ?? thinking)} reveal={actionKey !== undefined} detail={action?.detail}>{label}</ShimmerText>
+      {tools > 0 && <span className="shrink-0 text-xs">{thoughts > 0 && `${thoughts} 次思考 · `}{tools} 次工具调用</span>}
       <ChevronRight className="disclosure-icon size-3.5 self-center transition-transform group-data-[state=open]/process:rotate-90" />
     </CollapsibleTrigger>
     <CollapsibleContent ref={content} className="grid min-w-0 grid-cols-1 gap-2 border-l pl-3 pt-2">{children}</CollapsibleContent>
@@ -113,10 +126,13 @@ function UserMessage({ input, onEdit, disabled }: { input: TurnInput; onEdit?: (
 }
 
 /** 渲染单个条目；live 表示它是运行中轮次的最新条目。 */
-function EntryView({ entry, active, live, showActions, metrics, onEdit, editDisabled }: { entry: Entry; active: boolean; live: boolean; showActions: boolean; metrics: TurnMetrics; onEdit?: ((text: string) => void) | undefined; editDisabled: boolean }) {
+function EntryView({ entry, active, live, showActions, metrics, onEdit, editDisabled, seen }: { entry: Entry; active: boolean; live: boolean; showActions: boolean; metrics: TurnMetrics; onEdit?: ((text: string) => void) | undefined; editDisabled: boolean; seen: Set<string> }) {
+  const key = entryKey(entry);
+  const [reveal] = useState(() => active && (entry.kind === "tool" || entry.kind === "reasoning") && !seen.has(key));
+  useLayoutEffect(() => { if (reveal) seen.add(key); }, [key, reveal, seen]);
   if (entry.kind === "input") return <UserMessage input={entry.input} onEdit={onEdit} disabled={editDisabled} />;
-  if (entry.kind === "tool") return <ToolCall tool={entry.tool} active={active} />;
-  if (entry.kind === "reasoning") return <Reasoning text={entry.part.text} timing={entry.part.timing} live={live && entry.part.timing?.durationMs == null} />;
+  if (entry.kind === "tool") return <ToolCall tool={entry.tool} active={active} reveal={reveal} />;
+  if (entry.kind === "reasoning") return <Reasoning text={entry.part.text} timing={entry.part.timing} live={live && entry.part.timing?.durationMs == null} reveal={reveal} />;
   const text = entry.parts.map((part) => part.text).join("\n\n");
   return <article className="group/message min-w-0 max-w-full"><MessageParts parts={entry.parts} live={live} />
     {text && showActions && <MessageActions text={text} time={entry.time} metrics={metrics} running={active} />}
@@ -224,6 +240,7 @@ function TurnProcess({ turn, blocks, answer, renderBlock }: {
 
 /** 一轮对话：整轮总开关包住中间正文及过程块，最终正文始终独立显示。 */
 export const TurnMessages = memo(function TurnMessages({ record, time, onResume, resumeDisabled, onEdit, editDisabled = false }: { record: TurnRecord; time?: number | undefined; onResume?: (() => void) | undefined; resumeDisabled?: boolean; onEdit?: ((text: string) => void) | undefined; editDisabled?: boolean }) {
+  const seen = useRef(new Set<string>());
   const { turn } = record;
   const active = turn.status === "running";
   const blocks = listTranscriptBlocks(record);
@@ -232,7 +249,7 @@ export const TurnMessages = memo(function TurnMessages({ record, time, onResume,
   const last = lastBlock?.kind === "process" ? lastBlock.entries.at(-1) : lastBlock;
   const answer = blocks.findLast((block) => block.kind === "message");
   // 正文后还有运行中的过程时，它已经是中间消息，不再预留操作栏高度。
-  const render = (entry: Entry) => <EntryView key={entryKey(entry)} entry={entry} active={active} live={active && entry === last} showActions={entry === answer && (!active || entry === last)} metrics={metrics} onEdit={onEdit} editDisabled={editDisabled} />;
+  const render = (entry: Entry) => <EntryView key={entryKey(entry)} entry={entry} active={active} live={active && entry === last} showActions={entry === answer && (!active || entry === last)} metrics={metrics} onEdit={onEdit} editDisabled={editDisabled} seen={seen.current} />;
   const renderBlock = (block: TranscriptBlock) => block.kind === "process"
     ? <ProcessBlock key={block.key} block={block} live={active && block === lastBlock}>{block.entries.map(render)}</ProcessBlock>
     : render(block);

@@ -90,7 +90,7 @@ test("用户补充消息分隔过程，只有当前块默认展开，轮次结�
   assert.match(html, /补充要求/);
   assert.match(html, /耗时 1.3s/);
   assert.match(html, /读取文件/);
-  assert.match(html, /正在思考/);
+  assert.doesNotMatch(html, /正在思考/);
   assert.match(html, /1 次思考 · 1 次工具调用/);
   current.turn.status = "cancelled";
   assert.deepEqual(processStates(render(current)), ["closed", "closed"]);
@@ -123,7 +123,7 @@ test("流式思考在紧凑预览中也渲染 Markdown 和公式", () => {
   current.previews = [{ itemId: "reasoning", parts: [{ kind: "reasoning", text }], complete: false }];
   const html = render(current);
   assert.match(html, /max-h-36 overflow-hidden/);
-  assert.match(html, /<strong>最后一段<\/strong>/);
+  assert.match(html.match(/<strong>([\s\S]*?)<\/strong>/)?.[1]?.replace(/<[^>]*>/g, "") ?? "", /最后一段/);
   assert.match(html, /class="katex"/);
   assert.equal(current.previews[0]!.parts[0]!.text, text);
 });
@@ -134,7 +134,7 @@ test("标题按单块运行状态切换，所有工具即使尚未执行也算�
     const first = attempt(1);
     first.tools = [{ ...tool("unstarted"), name, startedAt: null, durationMs: null, output: '{"status":"not_executed"}' }];
     current.attempts = [first];
-    assert.match(render(current), /正在思考/);
+    assert.match(render(current), /未执行/);
     current.previews = [{ itemId: "mixed", parts: [{ kind: "text", text: "继续下一步" }, { kind: "reasoning", text: "再想一想" }], complete: false }];
     const during = render(current);
     assert.match(during, /已运行命令/);
@@ -148,6 +148,56 @@ test("标题按单块运行状态切换，所有工具即使尚未执行也算�
     assert.match(ended, /已完成思考/);
     assert.doesNotMatch(ended, /正在思考/);
   }
+});
+
+test("外层过程复用实际运行中的工具动作和命令，扫光覆盖命令但排除耗时", () => {
+  const current = record();
+  const first = attempt(1);
+  first.tools = [
+    { ...tool("shell"), name: "shell", arguments: '{"command":"node query.mjs"}', running: true, output: null, startedAt: Date.now() },
+    { ...tool("read"), outputIndex: 2, output: null },
+  ];
+  current.attempts = [first];
+  const html = render(current);
+  assert.match(html, /耗时/);
+  assert.equal([...html.matchAll(/lucide-loader-circle\b/g)].length, 2);
+  const bands = [...html.matchAll(/class="shimmer-band">([\s\S]*?)<\/code>/g)];
+  assert.equal(bands.length, 3);
+  for (const band of bands.slice(0, 2)) {
+    assert.match(band[1]!, /执行命令[\s\S]*node query\.mjs/);
+    assert.doesNotMatch(band[1]!, /耗时|次工具调用/);
+  }
+  assert.doesNotMatch(html, /正在思考/);
+});
+
+test("外层保留快速完成的动作，图标、标题和摘要与工具行一致", () => {
+  const current = record();
+  const first = attempt(1);
+  current.attempts = [first];
+  const cases: { updates: Partial<ToolView>; label: string; detail: string; icon: string }[] = [
+    { updates: { name: "edit", output: null, inputPending: true }, label: "正在编辑", detail: "file.ts", icon: "loader-circle" },
+    { updates: { name: "edit" }, label: "已编辑", detail: "file.ts", icon: "file-text" },
+    { updates: { name: "write" }, label: "已编辑", detail: "file.ts", icon: "file-text" },
+    { updates: { name: "view_image", arguments: '{"path":"preview.png"}' }, label: "查看图片", detail: "preview.png", icon: "file-text" },
+    { updates: { name: "read" }, label: "读取文件", detail: "file.ts", icon: "file-text" },
+    { updates: { name: "shell", arguments: '{"command":"node query.mjs"}' }, label: "执行命令", detail: "node query.mjs", icon: "terminal" },
+    { updates: { name: "grep", arguments: '{"pattern":"pattern"}' }, label: "搜索代码", detail: "pattern", icon: "search" },
+    { updates: { name: "web_search", hosted: true, arguments: '{"queries":["搜索主题"]}' }, label: "联网搜索", detail: "搜索主题", icon: "search" },
+    { updates: { name: "mcp__demo__lookup", arguments: "{}" }, label: "mcp__demo__lookup", detail: "MCP", icon: "terminal" },
+  ];
+  for (const { updates, label, detail, icon } of cases) {
+    first.tools = [{ ...tool("operation"), ...updates }];
+    const html = render(current);
+    const titles = [...html.matchAll(/class="shimmer-text"[^>]*><span class="shimmer-words"><span class="shrink-0">([^<]+)<\/span><code[^>]*>([^<]+)<\/code>/g)];
+    assert.deepEqual(titles.map(([, action, summary]) => [action, summary]), [[label, detail], [label, detail]]);
+    const icons = [...html.split('data-process="')[1]!.matchAll(/<button\b[^>]*><svg\b[^>]*class="lucide lucide-([a-z-]+)/g)];
+    assert.deepEqual(icons.map(([, name]) => name), [icon, icon]);
+    assert.doesNotMatch(html, /正在思考/);
+  }
+
+  current.previews = [{ itemId: "next-thought", parts: [{ kind: "reasoning", text: "检查工具结果" }], complete: false }];
+  const html = render(current);
+  assert.match(html.split('data-process="')[1]!.split("</button>")[0]!, /正在思考/);
 });
 
 test("整轮总开关覆盖全部中间正文和过程块，保留补充输入及最终结果", () => {

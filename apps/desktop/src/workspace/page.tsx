@@ -13,6 +13,7 @@ import { WorkspaceTitlebar } from "./titlebar";
 import { hasSelection } from "../hooks/use-auto-disclosure";
 import { ImageProvider } from "./images";
 import { droppedImages } from "../image-drafts";
+import { ConversationMetricsButton } from "./usage-tooltip";
 
 /** 正文与输入框共用此宽度并同步伸缩：最大 720px，两侧各留 16px。 */
 const column = "mx-auto w-full min-w-0 max-w-[752px] px-4";
@@ -74,7 +75,10 @@ export function WorkspacePage() {
           <span className="truncate">{state.thread?.title ?? "新对话"}</span>
           {state.projectPath && <span className="hidden shrink-0 font-normal text-muted-foreground md:block">{projectName(state.projectPath)}</span>}
         </h1>
-        <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label="新建对话" title="新建对话" disabled={state.busy} onClick={() => state.select(null, state.projectPath)}><SquarePen /></Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {state.chat.selected && <ConversationMetricsButton records={records} loading={state.chat.historyLoading} />}
+          <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label="新建对话" title="新建对话" disabled={state.busy} onClick={() => state.select(null, state.projectPath)}><SquarePen /></Button>
+        </div>
       </header>
       {/* @container 让时间轴按对话区自身宽度（而非窗口宽度）决定是否显示。 */}
       <div className="@container relative min-h-0 flex-1">

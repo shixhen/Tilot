@@ -1,5 +1,6 @@
-import { createContext, memo, useContext, useDeferredValue, useMemo, useRef, useState, type ComponentProps } from "react";
+import { createContext, Fragment, memo, useContext, useDeferredValue, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
+import type { Element } from "hast";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -10,6 +11,7 @@ import { useCopyText } from "../hooks/use-copy-text";
 import { useStreamLineFade } from "../hooks/use-stream-line-fade";
 import { markdownBlockStarts, normalizeMathDelimiters } from "./math";
 import { ImageReference } from "./images";
+import { rehypeStreamCharacters } from "./stream-characters";
 
 const InsideLink = createContext(false);
 const AutoLoadImages = createContext(true);
@@ -53,18 +55,30 @@ function MarkdownImage({ alt, src }: ComponentProps<"img">) {
   return <ImageReference key={reference} src={reference} alt={alt} autoLoad={autoLoad} />;
 }
 
+/** 每批重建新增字形，避免 DOM 复用吞掉下一批的动画。 */
+function StreamRun({ node, children }: { node?: Element; children?: ReactNode }) {
+  return <Fragment key={String(node?.properties.dataStreamBatch)}>{children}</Fragment>;
+}
+
 /** 组件类型保持稳定，流式更新时不重新挂载表格等已有内容。 */
-const components: Components = {
+const components: Components & { "tilot-stream-run": typeof StreamRun } = {
   pre: CodeBlock,
   a: WebLink,
   img: MarkdownImage,
+  "tilot-stream-run": StreamRun,
   table: ({ children }) => <div className="my-4 overflow-x-auto rounded-lg border"><table>{children}</table></div>,
 };
 
-const MarkdownBlock = memo(function MarkdownBlock({ text, separated }: { text: string; separated: boolean }) {
+const MarkdownBlock = memo(function MarkdownBlock({ text, separated, characterReveal = false }: { text: string; separated: boolean; characterReveal?: boolean }) {
   const markdown = useMemo(() => normalizeMathDelimiters(text), [text]);
+  const previous = useRef("");
+  const from = characterReveal && markdown.startsWith(previous.current) && markdown.length > previous.current.length
+    ? Math.max(previous.current.length, markdown.length - 48) : undefined;
+  useLayoutEffect(() => { previous.current = markdown; }, [markdown]);
+  const rehypePlugins: NonNullable<ComponentProps<typeof Markdown>["rehypePlugins"]> = [[rehypeKatex, { trust: false, strict: false }]];
+  if (from !== undefined) rehypePlugins.push([rehypeStreamCharacters, { from }]);
   return <>{separated && "\n"}<Markdown skipHtml remarkPlugins={[remarkGfm, remarkMath]}
-    rehypePlugins={[[rehypeKatex, { trust: false, strict: false }]]}
+    rehypePlugins={rehypePlugins}
     urlTransform={(url, key, node) => key === "src" && node.tagName === "img" ? url : webURL(url)} components={components}>{markdown}</Markdown></>;
 });
 
@@ -72,10 +86,12 @@ type MarkdownPrefix = { source: string; scannedLines: string; blocks: { start: n
 const emptyPrefix: MarkdownPrefix = { source: "", scannedLines: "", blocks: [] };
 
 /** 渲染 GFM 和公式。流式追加时，已解析的 Markdown 块由 React 复用。 */
-export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, autoLoadImages = true }: { text: string; streaming?: boolean; autoLoadImages?: boolean }) {
+export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, autoLoadImages = true, characterReveal = false }: {
+  text: string; streaming?: boolean; autoLoadImages?: boolean; characterReveal?: boolean;
+}) {
   const deferredText = useDeferredValue(text);
   const displayed = streaming ? deferredText : text;
-  const { content, layer } = useStreamLineFade(displayed, streaming);
+  const { content, layer } = useStreamLineFade(displayed, streaming && !characterReveal);
   const [prefix, setPrefix] = useState(emptyPrefix);
   // 引用和脚注定义可能改写前面的块，存在定义时按全文解析。
   const hasDefinitions = displayed.includes("]:");
@@ -101,7 +117,8 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming =
   return <div className="relative isolate">
     <div ref={content} className="message-prose"><AutoLoadImages.Provider value={autoLoadImages}>
       {[...stable.blocks, { start: tailStart, text: displayed.slice(tailStart) }].map((block) =>
-        <MarkdownBlock key={block.start} text={block.text} separated={block.start > 0} />)}
+        <MarkdownBlock key={block.start} text={block.text} separated={block.start > 0}
+          characterReveal={streaming && characterReveal && block.start === tailStart} />)}
     </AutoLoadImages.Provider></div>
     <div ref={layer} className="stream-line-fades" aria-hidden="true" />
   </div>;

@@ -78,6 +78,15 @@ export function useWorkspace() {
     finally { setPicking(false); }
   }
 
+  async function compactDraft(): Promise<void> {
+    if (!canSubmit || sending.current) return;
+    const snapshot = drafts.view(draftKey);
+    if (snapshot.attachments.some((attachment) => attachment.image)) return;
+    sending.current = true;
+    try { drafts.settle(draftKey, draftKey, snapshot, await chat.compact()); }
+    finally { sending.current = false; }
+  }
+
   /** 可靠交给等待队列后清空实际发送部分，失败附件和未接受内容仍留在草稿。 */
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -85,12 +94,7 @@ export function useWorkspace() {
     const snapshot = drafts.view(draftKey);
     const readyImages = snapshot.attachments.flatMap((attachment) => attachment.image ? [attachment.image] : []);
     if (!snapshot.text.trim() && !readyImages.length) return;
-    if (snapshot.text.trim() === "/compact" && !readyImages.length) {
-      sending.current = true;
-      try { drafts.settle(draftKey, draftKey, snapshot, await chat.compact()); }
-      finally { sending.current = false; }
-      return;
-    }
+    if (snapshot.text.trim() === "/compact" && !readyImages.length) return compactDraft();
     const deliveryId = drafts.prepare(draftKey, snapshot);
     if (!deliveryId) return;
     sending.current = true;
@@ -102,7 +106,7 @@ export function useWorkspace() {
 
   return { chat, thread, choice, contextCapacity, configured, projectPath, permissionMode, drafts, draftKey, running, busy, canSubmit, projectError: projectError || draftError, settingsOpen,
     addImages, chooseImages, retryImage: (id: string) => void drafts.retry(id), removeImage: (id: string) => drafts.remove(draftKey, id),
-    setSettingsOpen, editDraft, select, deleteThread, chooseModel, chooseProject, submit };
+    setSettingsOpen, editDraft, select, deleteThread, chooseModel, chooseProject, compactDraft, submit };
 }
 
 /** 页面与子组件共用的工作区状态。 */

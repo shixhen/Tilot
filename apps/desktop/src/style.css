@@ -109,8 +109,10 @@
 .collapsible-motion[data-state="open"] { grid-template-rows: 1fr; }
 
 /* 亮带在合成层移动 1.2 秒，移出文字后停 2 秒，亮字同步抵消位移。 */
-.shimmer-text { position: relative; overflow: clip; color: var(--muted-foreground); }
-.shimmer-band, .shimmer-band::before {
+.shimmer-text { --shimmer-travel: 80%; position: relative; display: inline-flex; min-width: 0; overflow: clip; }
+.shimmer-text[data-sweeping] { color: var(--muted-foreground); }
+.shimmer-words { display: flex; align-items: baseline; min-width: 0; gap: .5rem; }
+.shimmer-band, .shimmer-band > .shimmer-words {
   animation-duration: 3.2s;
   animation-timing-function: linear;
   animation-iteration-count: infinite;
@@ -120,28 +122,29 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
+  user-select: none;
   mask-image: linear-gradient(90deg, transparent 20%, #000 50%, transparent 80%);
   animation-name: shimmer-sweep;
 }
-.shimmer-band::before {
-  display: block;
-  content: attr(data-label);
+.shimmer-band > .shimmer-words {
   color: var(--foreground);
   animation-name: shimmer-align;
 }
 @keyframes shimmer-sweep {
-  from { transform: translateX(-80%); }
-  37.5%, to { transform: translateX(80%); }
+  from { transform: translateX(calc(-1 * var(--shimmer-travel))); }
+  37.5%, to { transform: translateX(var(--shimmer-travel)); }
 }
 @keyframes shimmer-align {
-  from { transform: translateX(80%); }
-  37.5%, to { transform: translateX(-80%); }
+  from { transform: translateX(var(--shimmer-travel)); }
+  37.5%, to { transform: translateX(calc(-1 * var(--shimmer-travel))); }
 }
 
 /* 正文沿用侧栏 text-sm 字号，标题和代码适当缩小，保留阅读层级。 */
 .message-prose { font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; min-width: 0; }
 .stream-line-fades { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: clip; }
 .stream-line-fade { position: absolute; inset-inline: 0; contain: paint; background: var(--background); }
+.stream-character { animation: stream-character-in 14ms ease-out backwards; }
+@keyframes stream-character-in { from { opacity: 0; } to { opacity: 1; } }
 .message-prose > :first-child { margin-top: 0; }
 .message-prose > :last-child { margin-bottom: 0; }
 .message-prose p { margin-block: 16px; }

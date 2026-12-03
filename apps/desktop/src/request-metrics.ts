@@ -10,6 +10,11 @@ export interface RequestMetrics extends Omit<ResponseMetrics, "durationMs" | "fi
 }
 
 export interface TurnMetrics extends RequestMetrics { firstTokenMs: number | null }
+export interface ConversationMetrics extends RequestMetrics {
+  turnCount: number;
+  timedTurnCount: number;
+  averageFirstTokenMs: number | null;
+}
 
 /** 最近一次请求的输入占用，服务端累计用量单独用于费用与请求统计。 */
 export function getContextTokens(records: TurnRecord[]): number | null {
@@ -64,16 +69,36 @@ export function getRequestMetrics(attempts: AttemptView[]): RequestMetrics {
   };
 }
 
-/** 轮次只负责首次输出的时间边界；用量汇总可复用于其他范围的原始请求集合。 */
-export function getTurnMetrics(record: TurnRecord): TurnMetrics {
-  let firstTokenMs: number | null = null;
+/** 轮次开始到首次实际输出，跳过可确认没有输出的请求。 */
+function getFirstTokenMs(record: TurnRecord): number | null {
   for (const attempt of record.attempts) {
     if (attempt.metrics?.firstTokenMs != null) {
-      firstTokenMs = Math.max(0, attempt.createdAt - record.turn.createdAt + attempt.metrics.firstTokenMs);
-      break;
+      return Math.max(0, attempt.createdAt - record.turn.createdAt + attempt.metrics.firstTokenMs);
     }
     // 没有输出的请求可跳过；旧记录缺少计时但可能有输出时，不能改用后一次请求的时间。
     if (attempt.metrics?.outputTokens !== 0) break;
   }
-  return { ...getRequestMetrics(record.attempts), firstTokenMs };
+  return null;
+}
+
+export function getTurnMetrics(record: TurnRecord): TurnMetrics {
+  return { ...getRequestMetrics(record.attempts), firstTokenMs: getFirstTokenMs(record) };
+}
+
+/** 从各轮的原始请求累计用量，首 token 耗时按有计时的轮次取平均。 */
+export function getConversationMetrics(records: TurnRecord[]): ConversationMetrics {
+  let totalFirstTokenMs = 0;
+  let timedTurnCount = 0;
+  for (const record of records) {
+    const firstTokenMs = getFirstTokenMs(record);
+    if (firstTokenMs === null) continue;
+    totalFirstTokenMs += firstTokenMs;
+    timedTurnCount++;
+  }
+  return {
+    ...getRequestMetrics(records.flatMap((record) => record.attempts)),
+    turnCount: records.length,
+    timedTurnCount,
+    averageFirstTokenMs: timedTurnCount ? totalFirstTokenMs / timedTurnCount : null,
+  };
 }

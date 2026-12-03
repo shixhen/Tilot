@@ -1,5 +1,5 @@
-import { useState, useSyncExternalStore } from "react";
-import { ArrowUp, LoaderCircle, Plus, Square, X } from "lucide-react";
+import { useId, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowUp, Circle, LoaderCircle, Plus, Square, X } from "lucide-react";
 import type { WorkspaceState } from "../hooks/use-workspace";
 import { Button } from "../components/ui/button";
 import { Card, CardContent, CardFooter } from "../components/ui/card";
@@ -16,12 +16,30 @@ import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popove
 /** Codex 风格输入框：圆角卡片内上方输入、下方工具栏，保留中文输入法和多行编辑行为。 */
 export function Composer({ state }: { state: WorkspaceState }) {
   const [menu, setMenu] = useState(false);
+  const [slashDraft, setSlashDraft] = useState<string | null>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const slashMenuId = useId();
   useSyncExternalStore(state.drafts.subscribe, state.drafts.getRevision);
   const { text, attachments } = state.drafts.view(state.draftKey);
-  const canSend = state.canSubmit && (!!text.trim() || attachments.some((attachment) => attachment.image));
-  const compactCommand = text.trim() === "/compact" && !attachments.some((attachment) => attachment.image);
+  const hasImage = attachments.some((attachment) => attachment.image);
+  const command = text.trim();
+  const compactCommand = command === "/compact" && !hasImage;
+  const slashOpen = slashDraft === state.draftKey && !hasImage && command.startsWith("/") && "/compact".startsWith(command);
+  const canCompact = slashOpen && state.canSubmit && state.chat.records.length > 0;
+  const canSend = slashOpen ? canCompact : state.canSubmit && (!!command || hasImage);
   const compaction = state.chat.compaction;
-  const sendLabel = compactCommand ? "压缩对话" : state.running ? "加入等待区" : "发送消息";
+  const sendLabel = slashOpen || compactCommand ? "压缩对话" : state.running ? "加入等待区" : "发送消息";
+
+  function closeSlash(): void {
+    editor.current?.focus();
+    setSlashDraft(null);
+  }
+
+  function runCompact(): void {
+    if (!canCompact) return;
+    closeSlash();
+    void state.compactDraft();
+  }
 
   return <div className="min-w-0 w-full" onPaste={(event) => {
     const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
@@ -38,7 +56,18 @@ export function Composer({ state }: { state: WorkspaceState }) {
       onSubmit={state.chat.submitQuestion} onClose={state.chat.closeQuestion} onRetry={state.chat.retryQuestion} />
     <ApprovalPanel approval={state.chat.approvals[0]} disabled={!state.chat.connected || state.chat.approvalBusy}
       onRespond={(allowed) => void state.chat.respondApproval(state.chat.approvals[0]!.id, allowed)} />
-    <form onSubmit={(event) => void state.submit(event)}><Card className="min-w-0 gap-0 rounded-[20px] border-0 py-0 shadow-lg shadow-black/20">
+    <form className="relative" onSubmit={(event) => {
+      if (!slashOpen) { void state.submit(event); return; }
+      event.preventDefault();
+      runCompact();
+    }} onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setSlashDraft(null);
+    }} onKeyDown={(event) => {
+      if (slashOpen && event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        closeSlash();
+      }
+    }}><Card className="min-w-0 gap-0 rounded-[20px] border-0 py-0 shadow-lg shadow-black/20">
       <CardContent className="min-w-0 px-4 pt-3.5 pb-1">
         {attachments.length > 0 && <div aria-label="图片附件" className="mb-3 flex max-h-44 flex-wrap gap-2 overflow-auto">
           {attachments.map((attachment) => <div key={attachment.id} className="relative rounded-lg border p-1">
@@ -50,15 +79,25 @@ export function Composer({ state }: { state: WorkspaceState }) {
             <Button type="button" size="icon-xs" variant="secondary" className="absolute top-0 right-0 rounded-full" aria-label={`移除图片 ${attachment.name}`} onClick={() => state.removeImage(attachment.id)}><X /></Button>
           </div>)}
         </div>}
-        <Textarea rows={1} value={text} disabled={state.busy} aria-label="消息" placeholder="描述任务，或提出一个问题…"
+        <Textarea ref={editor} rows={1} value={text} disabled={state.busy} aria-label="消息" placeholder="描述任务，或提出一个问题…"
+          aria-controls={slashOpen ? slashMenuId : undefined}
           className="min-h-9 max-h-50 min-w-0 w-full resize-none overflow-x-hidden overflow-y-auto rounded-none border-0 bg-transparent! p-0 text-[15px] leading-6 [overflow-wrap:anywhere] shadow-none placeholder:text-[#686868] focus-visible:ring-0"
-          onChange={(event) => state.editDraft(event.target.value)}
+          onFocus={() => setSlashDraft(state.draftKey)}
+          onChange={(event) => { setSlashDraft(state.draftKey); state.editDraft(event.target.value); }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
             }
           }} />
+        {slashOpen && <div id={slashMenuId} role="group" aria-label="斜杠命令" className="absolute inset-x-0 bottom-full z-10 mb-2 rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
+          <Button type="button" variant="ghost" className="h-auto min-h-9 w-full justify-start gap-2 px-2 py-1.5 text-left whitespace-normal" disabled={!canCompact} onClick={runCompact}>
+            <Circle className="shrink-0 text-muted-foreground" />
+            <span className="shrink-0">压缩</span>
+            <span className="text-muted-foreground">{state.chat.records.length ? "压缩当前对话的上下文" : "当前对话还没有可压缩的历史"}</span>
+            <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">/compact</span>
+          </Button>
+        </div>}
       </CardContent>
       <CardFooter className="flex flex-wrap items-center justify-between gap-2 px-2.5 pt-0 pb-2.5">
         <div className="flex min-w-0 items-center gap-1">

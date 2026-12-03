@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MetricsDetails } from "../src/workspace/message-actions.tsx";
+import { MetricsDetails } from "../src/workspace/usage-tooltip.tsx";
 
 // 缺失统计不能显示为零；真实的零缓存命中仍应正常显示。
 test("统计浮层显示本轮累计与整数缓存命中率，区分未知值和零值", () => {
