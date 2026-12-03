@@ -1,6 +1,5 @@
-import { createContext, Fragment, memo, useContext, useDeferredValue, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, memo, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import Markdown, { type Components } from "react-markdown";
-import type { Element } from "hast";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -11,7 +10,7 @@ import { useCopyText } from "../hooks/use-copy-text";
 import { useStreamLineFade } from "../hooks/use-stream-line-fade";
 import { markdownBlockStarts, normalizeMathDelimiters } from "./math";
 import { ImageReference } from "./images";
-import { rehypeStreamCharacters } from "./stream-characters";
+import { rehypeStreamCharacters, streamCharacterLifetime, type StreamBatch, type StreamRunElement } from "./stream-characters";
 
 const InsideLink = createContext(false);
 const AutoLoadImages = createContext(true);
@@ -55,9 +54,10 @@ function MarkdownImage({ alt, src }: ComponentProps<"img">) {
   return <ImageReference key={reference} src={reference} alt={alt} autoLoad={autoLoad} />;
 }
 
-/** 每批重建新增字形，避免 DOM 复用吞掉下一批的动画。 */
-function StreamRun({ node, children }: { node?: Element; children?: ReactNode }) {
-  return <Fragment key={String(node?.properties.dataStreamBatch)}>{children}</Fragment>;
+/** 用稳定的键保留仍在播放的字形，新一批只挂载自己的字形。 */
+function StreamRun({ node }: { node?: StreamRunElement }) {
+  return <>{node?.data.parts.map((part) => typeof part === "string" ? part
+    : <span key={part.key} className="stream-character" style={{ animationDelay: `${part.delay}ms` }}>{part.text}</span>)}</>;
 }
 
 /** 组件类型保持稳定，流式更新时不重新挂载表格等已有内容。 */
@@ -71,12 +71,30 @@ const components: Components & { "tilot-stream-run": typeof StreamRun } = {
 
 const MarkdownBlock = memo(function MarkdownBlock({ text, separated, characterReveal = false }: { text: string; separated: boolean; characterReveal?: boolean }) {
   const markdown = useMemo(() => normalizeMathDelimiters(text), [text]);
-  const previous = useRef("");
-  const from = characterReveal && markdown.startsWith(previous.current) && markdown.length > previous.current.length
-    ? Math.max(previous.current.length, markdown.length - 48) : undefined;
-  useLayoutEffect(() => { previous.current = markdown; }, [markdown]);
+  const previous = useRef<{ text: string; batches: StreamBatch[] }>({ text: "", batches: [] });
+  const [finishedAt, setFinishedAt] = useState(0);
+  const now = performance.now();
+  const appended = markdown.startsWith(previous.current.text);
+  let batches = appended ? previous.current.batches.filter((batch) => batch.expiresAt > Math.max(now, finishedAt)) : [];
+  let batch: StreamBatch | undefined;
+  if (characterReveal && appended && markdown.length > previous.current.text.length) {
+    const from = Math.max(previous.current.text.length, markdown.length - 48);
+    batch = { from, to: markdown.length, expiresAt: now + streamCharacterLifetime };
+    batches = [...batches.slice(-3), batch];
+  }
+  useLayoutEffect(() => {
+    if (batch) batch.expiresAt = performance.now() + streamCharacterLifetime;
+    previous.current = { text: markdown, batches };
+  });
+  const expiresAt = characterReveal ? undefined : batches.at(-1)?.expiresAt;
+  useEffect(() => {
+    if (expiresAt === undefined) return;
+    const timer = setTimeout(() => setFinishedAt(expiresAt), Math.max(0, expiresAt - performance.now()));
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
+
   const rehypePlugins: NonNullable<ComponentProps<typeof Markdown>["rehypePlugins"]> = [[rehypeKatex, { trust: false, strict: false }]];
-  if (from !== undefined) rehypePlugins.push([rehypeStreamCharacters, { from }]);
+  if (batches.length) rehypePlugins.push([rehypeStreamCharacters, { batches }]);
   return <>{separated && "\n"}<Markdown skipHtml remarkPlugins={[remarkGfm, remarkMath]}
     rehypePlugins={rehypePlugins}
     urlTransform={(url, key, node) => key === "src" && node.tagName === "img" ? url : webURL(url)} components={components}>{markdown}</Markdown></>;

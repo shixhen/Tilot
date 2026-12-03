@@ -143,7 +143,7 @@
 .message-prose { font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; min-width: 0; }
 .stream-line-fades { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: clip; }
 .stream-line-fade { position: absolute; inset-inline: 0; contain: paint; background: var(--background); }
-.stream-character { animation: stream-character-in 14ms ease-out backwards; }
+.stream-character { animation: stream-character-in 80ms ease-out backwards; }
 @keyframes stream-character-in { from { opacity: 0; } to { opacity: 1; } }
 .message-prose > :first-child { margin-top: 0; }
 .message-prose > :last-child { margin-bottom: 0; }

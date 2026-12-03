@@ -95,16 +95,29 @@ test("同一行补字沿用淡入，新行出现时前一行继续播放", async
   await render("正在思考\n下一行\n继续");
   assert.equal(animations.length, 2);
 
+  let now = 1_000;
+  context.mock.method(performance, "now", () => now);
   await render("已有", true);
   await render("已有新字", true);
   const letters = () => [...win.document.querySelectorAll<HTMLElement>(".stream-character")];
   const firstBatch = letters();
   assert.deepEqual(firstBatch.map((letter) => letter.textContent), ["新", "字"]);
   assert.deepEqual(firstBatch.map((letter) => letter.style.animationDelay), ["0ms", "12ms"]);
-  await render("已有新字再次", true);
-  assert.deepEqual(letters().map((letter) => letter.textContent), ["再", "次"]);
-  assert.notEqual(letters()[0], firstBatch[0]);
-  assert.equal(win.document.querySelector(".message-prose")?.textContent, "已有新字再次");
+  now += 50;
+  await render("已有新字 **重点** 再次", true);
+  assert.equal(letters().map((letter) => letter.textContent).join(""), "新字重点再次");
+  assert.equal(letters()[0], firstBatch[0]);
+  const later = letters().at(-1);
+  now += 90;
+  await render("已有新字 **重点** 再次追加", true);
+  assert.equal(letters().map((letter) => letter.textContent).join(""), "重点再次追加");
+  assert.equal(letters()[3], later);
+  assert.equal(win.document.querySelector(".message-prose")?.textContent, "已有新字 重点 再次追加");
+
+  now += 50;
+  const beforeNewParagraph = letters().at(-1);
+  await render("已有新字 **重点** 再次追加\n\n下一段\n", true);
+  assert.ok(letters().includes(beforeNewParagraph!));
 });
 
 test("思考逐字动画只包装少量新字，保留 Markdown、完整字形和公式", () => {
