@@ -11,6 +11,7 @@ import { MessageActions } from "./message-actions";
 import { ElapsedTime, formatDuration } from "./elapsed-time";
 import { hasSelection, useAutoDisclosure } from "../hooks/use-auto-disclosure";
 import { ImageGallery } from "./images";
+import { revealPendingAttribute } from "./stream-reveal-queue";
 import { WebSources } from "./web-sources";
 import { ShimmerText } from "./shimmer-text";
 
@@ -50,8 +51,8 @@ const Reasoning = memo(function Reasoning({ text, live, timing, reveal }: { text
   useLayoutEffect(() => {
     const node = box.current;
     const prose = node?.firstElementChild;
-    if (!live || !open || !node || !prose) return;
-    // Markdown 可能延后一帧提交，只在实际高度变化时跟随。
+    if (!open || !node || !prose || (!live && !prose.hasAttribute(revealPendingAttribute))) return;
+    // Markdown 可能延迟提交，思考结束的最后一批文字也随实际高度变化跟随。
     const observer = new ResizeObserver(() => {
       if (!follow.current || hasSelection(node)) return;
       const bottom = node.scrollHeight - node.clientHeight;
@@ -76,7 +77,7 @@ const Reasoning = memo(function Reasoning({ text, live, timing, reveal }: { text
         const node = event.currentTarget;
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 16;
       }} className={`mt-2 border-l-2 pl-4 ${compact ? "max-h-36 overflow-hidden mask-t-from-75%" : "max-h-72 overflow-auto"}`}>
-        <MessageMarkdown text={text} streaming={live && open} autoLoadImages={false} />
+        <MessageMarkdown text={text} streaming={live && open} autoLoadImages={false} deferAutoClose />
       </div>
     </CollapsibleContent>
   </Collapsible>;

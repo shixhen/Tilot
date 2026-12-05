@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { revealPendingAttribute, revealSettledEvent } from "../workspace/stream-reveal-queue";
 
 /** 也检查跨越多个节点的选区，避免外层收起时隐藏内层选中的文字。 */
 export function hasSelection(element: HTMLElement | null): boolean {
@@ -11,16 +12,20 @@ export function hasSelection(element: HTMLElement | null): boolean {
   return false;
 }
 
-/** 自动关闭遇到选中文字时等待；返回取消函数，供手动操作和卸载清理。 */
-export function closeWhenUnselected(element: HTMLElement | null, close: () => void): () => void {
+/** 等待选区移开和思考尾字淡入；手动操作及卸载可以取消等待。 */
+export function closeWhenReady(element: HTMLElement | null, close: () => void): () => void {
   const document = element?.ownerDocument;
-  function cancel(): void { document?.removeEventListener("selectionchange", check); }
+  function cancel(): void {
+    document?.removeEventListener("selectionchange", check);
+    document?.removeEventListener(revealSettledEvent, check);
+  }
   function check(): void {
-    if (hasSelection(element)) return;
+    if (hasSelection(element) || element?.querySelector(`[${revealPendingAttribute}]`)) return;
     cancel();
     close();
   }
   document?.addEventListener("selectionchange", check);
+  document?.addEventListener(revealSettledEvent, check);
   check();
   return cancel;
 }
@@ -32,7 +37,7 @@ export function useAutoDisclosure(active: boolean) {
   const cancelClose = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     if (active) setOpen(true);
-    else cancelClose.current = closeWhenUnselected(content.current, () => setOpen(false));
+    else cancelClose.current = closeWhenReady(content.current, () => setOpen(false));
     return () => { cancelClose.current?.(); cancelClose.current = undefined; };
   }, [active]);
   function onOpenChange(value: boolean): void {

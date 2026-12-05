@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
 import type { AttemptView, ToolView } from "@tilot/protocol";
 import type { TurnRecord } from "../src/conversation.ts";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
@@ -126,6 +127,85 @@ test("流式思考在紧凑预览中也渲染 Markdown 和公式", () => {
   assert.match(html.match(/<strong>([\s\S]*?)<\/strong>/)?.[1]?.replace(/<[^>]*>/g, "") ?? "", /最后一段/);
   assert.match(html, /class="katex"/);
   assert.equal(current.previews[0]!.parts[0]!.text, text);
+});
+
+test("工具和正文立即显示，思考尾字淡入完成后才关闭各层过程", async (context) => {
+  const { window: win } = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true });
+  const document = win.document;
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  let now = 1_000;
+  const globals = Object.entries({
+    window: win, document, getComputedStyle: win.getComputedStyle, IS_REACT_ACT_ENVIRONMENT: true,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: (callback: FrameRequestCallback) => { frames.set(++frameId, callback); return frameId; },
+    cancelAnimationFrame: (id: number) => { frames.delete(id); },
+  }).map(([key, value]) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    return { key, previous };
+  });
+  Object.defineProperty(win, "matchMedia", { value: () => ({ matches: false }) });
+  Object.defineProperty(win.Element.prototype, "getAnimations", { value: () => [] });
+  context.mock.method(performance, "now", () => now);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root")!);
+  context.after(async () => {
+    await act(async () => root.unmount());
+    win.close();
+    for (const { key, previous } of globals) {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const show = (record: TurnRecord) =>
+    act(async () => root.render(createElement(TooltipProvider, null, createElement(TurnMessages, { record }))));
+  const advance = (ms: number) => act(async () => {
+    for (let end = now + ms; now < end;) {
+      const step = Math.min(5, end - now);
+      now += step;
+      context.mock.timers.tick(step);
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach((callback) => callback(now));
+    }
+  });
+
+  const current = record();
+  const first = attempt(1);
+  const initial = "字".repeat(100);
+  const full = initial + "续".repeat(100);
+  const thought = { itemId: "thought", outputIndex: 0, parts: [{ kind: "reasoning" as const, text: initial }] };
+  await show({ ...current, attempts: [{ ...first, messages: [thought] }] });
+  const prose = document.querySelector(".message-prose")!;
+  const disclosure = prose.closest('[data-slot="collapsible-content"]')!.parentElement!;
+  const process = document.querySelector("[data-process]")!;
+  const turn = document.querySelector("[data-turn-process]")!;
+  await advance(500);
+  assert.equal(prose.querySelectorAll(".stream-character[data-revealed]").length, 100);
+
+  const finished = { ...thought, parts: [{ kind: "reasoning" as const, text: full, timing: { startedAt: 1000, durationMs: 500 } }] };
+  const running = { ...tool("shell"), name: "shell", arguments: '{"command":"npm test"}', running: true, output: null };
+  await show({ ...current, attempts: [{ ...first, messages: [finished], tools: [running] }] });
+  assert.equal(disclosure.getAttribute("data-state"), "open");
+  assert.match(disclosure.querySelector("button")!.textContent!, /^思考/);
+  assert.match(process.querySelector(":scope > button")!.textContent!, /执行命令/);
+  assert.ok(process.querySelector(':scope > button .lucide-loader-circle'));
+  assert.match(process.querySelector('[aria-label="工具输入"]')!.textContent!, /npm test/);
+  assert.equal(prose.querySelectorAll(".stream-character:not([data-revealed])").length, 100);
+
+  const answer = { itemId: "answer", outputIndex: 2, parts: [{ kind: "text" as const, text: "这是最终正文" }] };
+  await show({ ...current, turn: { ...current.turn, status: "completed", finishedAt: 1510 },
+    attempts: [{ ...first, messages: [finished, answer], tools: [{ ...running, running: false, output: '{"status":"ok"}' }] }] });
+  assert.match(turn.textContent!, /这是最终正文/);
+  const layers = [disclosure, process, turn];
+  assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "open"));
+  await advance(500);
+  assert.equal(prose.querySelectorAll(".stream-character[data-revealed]").length, 200);
+  assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "open"));
+  await advance(90);
+  assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "closed"));
 });
 
 test("标题按单块运行状态切换，所有工具即使尚未执行也算命令", () => {

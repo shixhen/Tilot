@@ -109,12 +109,12 @@ type MarkdownPrefix = { source: string; scannedLines: string; blocks: { start: n
 const emptyPrefix: MarkdownPrefix = { source: "", scannedLines: "", blocks: [] };
 
 /** 渲染 GFM 和公式。流式追加时，已解析的 Markdown 块由 React 复用。 */
-export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, autoLoadImages = true }: {
-  text: string; streaming?: boolean; autoLoadImages?: boolean;
+export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, autoLoadImages = true, deferAutoClose = false }: {
+  text: string; streaming?: boolean; autoLoadImages?: boolean; deferAutoClose?: boolean;
 }) {
   const deferredText = useDeferredValue(text);
   const displayed = streaming ? deferredText : text;
-  const [queue] = useState(() => new StreamRevealQueue());
+  const [queue] = useState(() => new StreamRevealQueue(deferAutoClose));
   const committed = useRef({ text: "", streaming: false });
   const revealFrom = useMemo(() => {
     const previous = committed.current;
