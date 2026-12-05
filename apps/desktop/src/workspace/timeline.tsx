@@ -11,6 +11,15 @@ function answerPreview(record: TurnRecord): string {
   return labels[record.turn.status];
 }
 
+function scrollToTurn(viewport: HTMLDivElement | null, turnId: string): void {
+  const target = viewport?.querySelector<HTMLElement>(`[data-turn="${turnId}"]`);
+  if (!viewport || !target) return;
+  // 只滚动消息列表。scrollIntoView 还可能滚动外层裁剪容器，带动输入框。
+  const offset = target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - viewport.clientTop;
+  const margin = Number.parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
+  viewport.scrollTo({ top: viewport.scrollTop + offset - margin, behavior: "smooth" });
+}
+
 /** 左侧时间轴：每轮对话一条刻度，可见的轮次高亮，点击跳转到该轮。对话区窄于 880px 时正文会贴近刻度，直接隐藏。 */
 export function Timeline({ records, scroll }: { records: TurnRecord[]; scroll: RefObject<HTMLDivElement | null> }) {
   const [visible, setVisible] = useState<Set<string>>(new Set());
@@ -37,7 +46,7 @@ export function Timeline({ records, scroll }: { records: TurnRecord[]; scroll: R
     {records.map((record) => <Tooltip key={record.turn.id} delayDuration={120}>
       <TooltipTrigger asChild><button type="button" aria-label={`跳转到：${record.inputs[0]?.content.slice(0, 60) ?? "此轮对话"}`}
       className="group/tick flex h-2.5 w-6 shrink-0 items-center outline-none"
-      onClick={() => scroll.current?.querySelector(`[data-turn="${record.turn.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+      onClick={() => scrollToTurn(scroll.current, record.turn.id)}>
       <span className={`h-0.5 w-1.5 rounded-full transition-[width,background-color] group-hover/tick:w-6 group-hover/tick:bg-foreground group-focus-visible/tick:w-6 group-focus-visible/tick:bg-foreground group-data-[state=delayed-open]/tick:w-6 ${visible.has(record.turn.id) ? "bg-[#a3a3a3]" : "bg-[#464646]"}`} />
     </button></TooltipTrigger>
       <TooltipContent side="right" sideOffset={12} collisionPadding={16} showArrow={false}
