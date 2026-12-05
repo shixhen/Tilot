@@ -96,8 +96,8 @@ function ProcessBlock({ block, live, children }: { block: Extract<TranscriptBloc
   const { open, onOpenChange, content } = useAutoDisclosure(live);
   const thoughts = block.entries.filter((entry) => entry.kind === "reasoning").length;
   const tools = block.entries.length - thoughts;
-  // 优先显示正在执行的工具，完成后保留最新动作，直到下一项到来。
-  const current = live ? block.entries.findLast((entry) => entry.kind === "tool" && entry.tool.running && entry.tool.output === null)
+  // 优先显示正在生成参数或执行的工具，完成后保留最新动作。
+  const current = live ? block.entries.findLast((entry) => entry.kind === "tool" && (entry.tool.running || entry.tool.inputPending) && entry.tool.output === null)
     ?? block.entries.at(-1) : undefined;
   const tool = current?.kind === "tool" ? current.tool : undefined;
   const action = useMemo(() => tool ? describeTool(tool, true) : undefined, [tool]);
@@ -107,7 +107,7 @@ function ProcessBlock({ block, live, children }: { block: Extract<TranscriptBloc
   return <Collapsible open={open} onOpenChange={onOpenChange} className="group/process min-w-0" data-process={block.key}>
     <CollapsibleTrigger className="flex max-w-full min-w-0 items-end gap-1.5 rounded-sm text-left text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
       {action && <ToolActionIcon icon={action.icon} busy={action.busy} />}
-      <ShimmerText key={actionKey} active={live && (action?.busy ?? thinking)} reveal={actionKey !== undefined} detail={action?.detail}>{label}</ShimmerText>
+      <ShimmerText key={actionKey} active={live && (action?.busy ?? thinking)} reveal={actionKey !== undefined && !action?.editing} detail={action?.detail}>{label}</ShimmerText>
       {tools > 0 && <span className="shrink-0 text-xs">{thoughts > 0 && `${thoughts} 次思考 · `}{tools} 次工具调用</span>}
       <ChevronRight className="disclosure-icon size-3.5 self-center transition-transform group-data-[state=open]/process:rotate-90" />
     </CollapsibleTrigger>

@@ -68,6 +68,10 @@ function mergeAttempts(current: AttemptView[], incoming: AttemptView[], preserve
     const previous = attempts.get(attempt.id);
     if (previous && previous.status !== "running" && attempt.status !== previous.status) continue;
     const tools = attempt.tools.map((tool) => {
+      if (preservePending && attempt.status === "running" && tool.output === null && !tool.running) {
+        const pending = previous?.tools.find((entry) => entry.inputPending && entry.outputIndex === tool.outputIndex);
+        if (pending) return pending;
+      }
       const live = previous?.tools.find((entry) => entry.id === tool.id);
       return live && tool.output === null && (live.output !== null || live.running) ? live : tool;
     });

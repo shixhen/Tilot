@@ -43,21 +43,23 @@ class ArgumentPath {
   }
 }
 
-/** 临时编辑卡片只保存路径，文件内容与执行仍以完整调用为准。 */
+/** 临时编辑卡片只保存路径，在参数生成完成后继续显示，直到正式工具状态接替。 */
 export class FileEditPreviews {
   private readonly pending = new Map<number, { tool: ToolView; reader: ArgumentPath }>();
 
-  views(): ToolView[] {
-    return [...this.pending.values()].map(({ tool }) => tool);
+  apply(tools: ToolView[]): void {
+    for (const { tool } of this.pending.values()) {
+      const index = tools.findIndex((saved) => saved.outputIndex === tool.outputIndex);
+      // 输出项可能已落库，模型响应结束前继续用同一位置展示预览。
+      if (index === -1) tools.push(tool);
+      else tools[index] = { ...tool, id: tools[index]!.id };
+    }
   }
 
   update(event: ResponseStreamEvent): boolean {
     switch (event.type) {
       case "response.created": case "response.completed": case "response.failed": case "response.incomplete": case "error":
         this.pending.clear();
-        return false;
-      case "response.output_item.done":
-        this.pending.delete(event.output_index);
         return false;
       case "response.output_item.added": {
         const { item } = event;

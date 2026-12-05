@@ -156,7 +156,8 @@ export class TurnManager {
           if (editChanged || webStarted || ["response.created", "response.output_item.done", "response.completed", "response.failed", "response.incomplete", "error"].includes(response.type)) {
             const saved = this.store.history.getAttempt(event.attemptId)!;
             const attempt = listAttemptViews(this.store, event.turnId, saved.sequence - 1, 1)[0]!;
-            attempt.tools.push(...pendingWeb.values(), ...pendingEdits.views());
+            attempt.tools.push(...pendingWeb.values());
+            pendingEdits.apply(attempt.tools);
             await this.emit({ event: "attempt.updated", threadId, turnId: event.turnId, attempt });
           }
           for (const notification of projectResponseEvent(threadId, event)) await this.emit(notification);

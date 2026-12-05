@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { JSDOM } from "jsdom";
+import type { ToolView } from "@tilot/protocol";
 import { ToolCall } from "../src/workspace/tool-call.tsx";
 import { ToolResult } from "../src/workspace/tool-result.tsx";
 import { ElapsedTime, formatDuration } from "../src/workspace/elapsed-time.tsx";
@@ -25,6 +27,63 @@ test("MCP 审批显示具体工具及输入，结果只显示正文，业务失�
 function render(name: string, result: Record<string, unknown>): string {
   return renderToStaticMarkup(createElement(ToolResult, { name, result, output: JSON.stringify(result) }));
 }
+
+test("命令收起沿用当前日志，选中内容时暂缓，重新展开显示最终结果", async (context) => {
+  const { window: win } = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true });
+  const globals = Object.entries({ window: win, document: win.document, getComputedStyle: win.getComputedStyle,
+    requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame: win.cancelAnimationFrame, IS_REACT_ACT_ENVIRONMENT: true }).map(([key, value]) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    return { key, previous };
+  });
+  let reduced = false;
+  Object.defineProperty(win, "matchMedia", { value: () => ({ matches: reduced }) });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(win.document.getElementById("root")!);
+  context.after(async () => {
+    await act(async () => root.unmount());
+    win.close();
+    for (const { key, previous } of globals) {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const running: ToolView = { id: "shell", name: "shell", outputIndex: 0, arguments: '{"command":"npm test"}', output: null, running: true };
+  const finished: ToolView = { ...running, running: false, output: '{"status":"ok","data":{"output":"最终日志"}}' };
+  const show = (tool: ToolView) => act(async () => root.render(createElement(ToolCall, { key: tool.id, tool, active: true })));
+  const preview = () => win.document.querySelector('[aria-label="命令临时输出"]');
+  const output = () => win.document.querySelector('[aria-label="工具输出"]');
+  const toggle = () => act(async () => win.document.querySelector<HTMLButtonElement>("button")!.click());
+  const transition = () => win.document.querySelector<HTMLElement>(".collapsible-motion")!;
+
+  await show({ ...running, preview: { output: "流式日志", truncated: false, partialLine: false } });
+  const before = preview()!;
+  const selection = win.getSelection()!;
+  selection.selectAllChildren(before);
+  await show(finished);
+  assert.equal(transition().dataset.state, "open");
+  assert.equal(preview(), before);
+  assert.equal(selection.toString(), "流式日志");
+  assert.equal(output(), null);
+
+  await act(async () => { selection.removeAllRanges(); win.document.dispatchEvent(new win.Event("selectionchange")); });
+  assert.equal(transition().dataset.state, "closed");
+  assert.equal(preview(), before);
+  const end = new win.Event("transitionend", { bubbles: true });
+  Object.defineProperty(end, "propertyName", { value: "grid-template-rows" });
+  await act(async () => { transition().dispatchEvent(end); });
+  assert.equal(preview(), null);
+  await toggle();
+  assert.equal(output()?.textContent, "最终日志");
+
+  reduced = true;
+  await show({ ...running, id: "quick-shell" });
+  await show({ ...finished, id: "quick-shell" });
+  assert.equal(transition().dataset.state, "closed");
+  assert.equal(output(), null);
+  await toggle();
+  assert.equal(output()?.textContent, "最终日志");
+});
 
 test("所有工具标题显示实测耗时，未执行不显示，旧历史标为未知且不使用排队或 shell 自带时间", () => {
   for (const name of ["read", "write", "edit", "shell", "ls", "find", "grep", "web_fetch"]) {

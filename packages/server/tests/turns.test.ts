@@ -311,13 +311,9 @@ async function mockModel(context: TestContext) {
     }
     item.response.write(sse({ type: "response.function_call_arguments.delta", sequence_number: item.sequence++, output_index: 2, item_id: id, delta }));
   }
-  /** 为指定请求发送成功或失败终态，完整正文特意比增量长，以验证替换行为。 */
-  function finish(index: number, failed = false, calls: { name: string; arguments: string }[] = [], usage?: ResponseUsage, title?: string): void {
+  /** 发完输出项并返回结束响应的回调，方便单独测试输出项和请求结束之间的状态。 */
+  function finishOutputs(index: number, calls: { name: string; arguments: string }[], usage?: ResponseUsage, title?: string) {
     const { response, id, sequence, streamedCall } = pending[index]!;
-    if (failed) {
-      response.end(sse({ type: "response.failed", sequence_number: sequence, response: { id, status: "failed", output: [], error: { message: "模拟模型失败" }, ...(usage ? { usage } : {}) } }));
-      return;
-    }
     const output = [
       { type: "reasoning", id: `${id}_reasoning`, status: "completed", summary: [], content: [{ type: "reasoning_text", text: "思考正文" }] },
       { type: "message", id: `${id}_message`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "答案", annotations: [] }] },
@@ -328,9 +324,14 @@ async function mockModel(context: TestContext) {
       if (output_index >= 2 && item.id !== streamedCall) response.write(sse({ type: "response.output_item.added", sequence_number: sequence_number++, output_index, item }));
       response.write(sse({ type: "response.output_item.done", sequence_number: sequence_number++, output_index, item }));
     }
-    response.end(sse({ type: "response.completed", sequence_number, response: { id, status: "completed", output, ...(usage ? { usage } : {}), ...(title === undefined ? {} : { title }) } }));
+    return () => response.end(sse({ type: "response.completed", sequence_number, response: { id, status: "completed", output, ...(usage ? { usage } : {}), ...(title === undefined ? {} : { title }) } }));
   }
-  return { baseURL: `http://127.0.0.1:${address.port}`, finish, requests, streamCall };
+  function finish(index: number, failed = false, calls: { name: string; arguments: string }[] = [], usage?: ResponseUsage, title?: string): void {
+    const { response, id, sequence } = pending[index]!;
+    if (failed) response.end(sse({ type: "response.failed", sequence_number: sequence, response: { id, status: "failed", output: [], error: { message: "模拟模型失败" }, ...(usage ? { usage } : {}) } }));
+    else finishOutputs(index, calls, usage, title)();
+  }
+  return { baseURL: `http://127.0.0.1:${address.port}`, finish, finishOutputs, requests, streamCall };
 }
 
 /** 编码测试用 SSE 事件，正式模型传输仍由 OpenAI SDK 处理。 */
@@ -357,7 +358,14 @@ test("文件路径在参数尚未完成时实时可见，实际写入仍等成�
   assert.deepEqual(session.store.history.listToolCalls(named.attempt.id), []);
   const content = '正文里写了 "path":"wrong.txt"';
   model.streamCall(0, "}");
-  model.finish(0, false, [{ name: "write", arguments: JSON.stringify({ content, path }) }]);
+  const complete = model.finishOutputs(0, [{ name: "write", arguments: JSON.stringify({ content, path }) }]);
+  const updates = () => session.received.filter((event) => "event" in event && event.event === "attempt.updated" && event.seq > named.seq);
+  const last = await session.waitFor((event) => event === updates()[2]);
+  assert.ok("event" in last && last.event === "attempt.updated");
+  assert.equal(last.attempt.tools.length, 1);
+  assert.equal(last.attempt.tools[0]?.inputPending, true);
+  assert.equal(existsSync(file), false);
+  complete();
   const saved = await session.waitFor((event) => "event" in event && event.event === "attempt.updated" && event.turnId === turnId && event.attempt.tools.some((tool) => tool.output !== null));
   assert.ok("event" in saved && saved.event === "attempt.updated");
   assert.equal(saved.attempt.tools.length, 1);

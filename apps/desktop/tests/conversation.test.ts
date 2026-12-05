@@ -99,12 +99,15 @@ test("编辑预览保持输出顺序，历史刷新不抹掉它，正式结果�
   records = applyEvent(records, { ...event, event: "message.delta", seq: 3, itemId: "message", attemptId: attempt.id, outputIndex: 0,
     contentIndex: 0, kind: "text", delta: "先说明改动" });
   records = mergeHistory(records, [{ turn: running, inputs: [], attempts: [attempt], previews: [] }]);
+  const registered = { ...tool, id: "saved", arguments: '{"path":"file.ts","content":"新内容"}' };
+  records = mergeHistory(records, [{ turn: running, inputs: [], attempts: [{ ...attempt, tools: [registered] }], previews: [] }]);
+  assert.deepEqual(records[0]!.attempts[0]!.tools, [{ ...tool, inputPending: true }]);
   const html = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(TurnMessages, { record: records[0]! })));
   assert.match(html, /先说明改动[\s\S]*正在编辑[\s\S]*file\.ts/);
   const cancelled = applyEvent(records, { event: "turn.finished", turn: { ...running, status: "cancelled" }, seq: 4 });
   assert.deepEqual(cancelled[0]!.attempts[0]!.tools, []);
 
-  const saved = { ...tool, id: "saved", output: '{"status":"ok"}' };
+  const saved = { ...registered, output: '{"status":"ok"}' };
   records = applyEvent(records, { ...event, seq: 4, attempt: { ...attempt, tools: [saved] } });
   assert.deepEqual(records[0]!.attempts[0]!.tools, [saved]);
 });

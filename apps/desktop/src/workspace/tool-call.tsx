@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronRight, CircleAlert, FileText, Folder, Globe, LoaderCircle, Search, Terminal, MessageCircleQuestion, type LucideIcon } from "lucide-react";
 import type { ToolView } from "@tilot/protocol";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
@@ -24,6 +24,7 @@ export function describeTool(tool: ToolView, active: boolean) {
   const pending = active && tool.inputPending === true;
   const busy = running || pending;
   const changesFile = tool.name === "edit" || tool.name === "write";
+  const editing = changesFile && busy;
   const result = readObject(tool.output);
   const data = result.data && typeof result.data === "object" ? result.data as Record<string, unknown> : {};
   const unstarted = !tool.hosted && tool.startedAt === null && tool.durationMs === null;
@@ -44,14 +45,14 @@ export function describeTool(tool: ToolView, active: boolean) {
   const questionTool = tool.name === "request_user_input_async";
   const labels: Record<string, string> = { read: "读取文件", write: "写入文件", edit: "编辑文件", shell: "执行命令", ls: "列出目录", find: "查找文件", grep: "搜索代码", web_fetch: "读取网页", request_user_input_async: "向用户提问", view_image: "查看图片",
     web_search: "联网搜索", web_read: "打开网页", web_find: "页内查找" };
-  const label = changesFile && busy ? "正在编辑" : edited ? "已编辑" : labels[tool.name] ?? tool.name;
+  const label = editing ? "正在编辑" : edited ? "已编辑" : labels[tool.name] ?? tool.name;
   const summary = tool.hosted ? Array.isArray(args.queries) ? args.queries.join(" · ") : args.pattern ?? args.url
     : fileTool ? args.path ?? args.url ?? (typeof args.outputId === "string" ? "命令日志" : undefined)
     : tool.name === "shell" ? args.command : tool.name === "ls" ? args.path || "项目根目录" : searchTool ? args.pattern : webTool ? args.url ?? "网页缓存" : questionTool ? `${Array.isArray(args.questions) ? args.questions.length : 0} 个问题` : tool.name.startsWith("mcp__") ? "MCP" : tool.name;
   const detail = typeof summary === "string" ? summary : pending ? "等待文件路径" : "参数无效";
   const icon = busy ? LoaderCircle : questionTool ? MessageCircleQuestion : fileTool ? FileText
     : tool.name === "ls" ? Folder : searchTool ? Search : webTool ? Globe : Terminal;
-  return { running, pending, busy, icon, label, detail, result, unstarted, status, failed, edited };
+  return { running, pending, busy, icon, label, detail, result, unstarted, status, failed, editing, edited };
 }
 
 export function ToolActionIcon({ icon: Icon, busy }: { icon: LucideIcon; busy: boolean }) {
@@ -60,28 +61,37 @@ export function ToolActionIcon({ icon: Icon, busy }: { icon: LucideIcon; busy: b
 
 /** 显示工具状态、参数及结果；执行中自动展开，执行结束自动收起。 */
 export const ToolCall = memo(function ToolCall({ tool, active, reveal = false }: { tool: ToolView; active: boolean; reveal?: boolean }) {
-  const { running, pending, busy, icon, label, detail, result, unstarted, status, failed, edited } = describeTool(tool, active);
+  const { running, pending, busy, icon, label, detail, result, unstarted, status, failed, editing, edited } = describeTool(tool, active);
   const { open, onOpenChange, content } = useAutoDisclosure(running);
   const [compact, setCompact] = useState(running);
+  const shellSnapshot = useRef<{ preview: ToolView["preview"] } | null>(null);
+  const clearShellSnapshot = useCallback(() => { shellSnapshot.current = null; }, []);
+  useLayoutEffect(() => {
+    if (tool.name === "shell" && running && open) shellSnapshot.current = { preview: tool.preview };
+  }, [tool.name, tool.preview, running, open]);
+  // 命令结束时沿用上一帧的预览高度，展开后再展示最终结果。
+  const closingShell = running && open ? null : shellSnapshot.current;
+  const preview = closingShell ? closingShell.preview : tool.output === null ? tool.preview : undefined;
   // 执行中只预览开头几行，超出部分以省略号结尾；手动展开时显示全文并可滚动。
   const box = compact ? "line-clamp-4 overflow-hidden" : "max-h-40 overflow-auto";
-  return <Collapsible open={open} onOpenChange={(value) => { onOpenChange(value); if (value) setCompact(false); }} className="group/tool min-w-0 text-sm">
+  return <Collapsible open={open} onOpenChange={(value) => {
+    if (value) { clearShellSnapshot(); setCompact(false); }
+    onOpenChange(value);
+  }} className="group/tool min-w-0 text-sm">
     <CollapsibleTrigger className="flex max-w-full min-w-0 items-center gap-2 rounded-sm text-left text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
       <ToolActionIcon icon={icon} busy={busy} />
-      <ShimmerText active={busy} reveal={reveal} detail={detail}>{label}</ShimmerText>
+      <ShimmerText active={busy} reveal={reveal && !editing} detail={detail}>{label}</ShimmerText>
       {failed ? <span className="flex shrink-0 items-center gap-1 text-xs text-destructive"><CircleAlert className="size-3" />{status}</span>
         : !busy && <span className="flex shrink-0 items-center gap-1 text-xs">{status === "已完成" && <Check className="size-3" />}{edited ? null : status}</span>}
       {result.status !== "not_executed" && !tool.hosted && !unstarted && <ElapsedTime startedAt={tool.startedAt} durationMs={tool.durationMs} running={running} />}
       <ChevronRight className="disclosure-icon size-3.5 opacity-0 transition-[opacity,rotate] group-hover/tool:opacity-100 group-data-[state=open]/tool:rotate-90 group-data-[state=open]/tool:opacity-100" />
     </CollapsibleTrigger>
-    <CollapsibleContent ref={content} className="mt-2 min-w-0 overflow-hidden rounded-lg border bg-black/20">
+    <CollapsibleContent ref={content} onCollapsed={clearShellSnapshot} className="mt-2 min-w-0 overflow-hidden rounded-lg border bg-black/20">
       {pending ? <p className="px-3 py-2 text-xs text-muted-foreground">正在生成编辑内容…</p>
         : <pre aria-label="工具输入" className={`${box} border-b px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground`}>{tool.arguments}</pre>}
-      {tool.output !== null && !(tool.name === "view_image" && result.status === "ok") && <ToolResult name={tool.name} result={result} output={tool.output} />}
+      {!closingShell && tool.output !== null && !(tool.name === "view_image" && result.status === "ok") && <ToolResult name={tool.name} result={result} output={tool.output} />}
       {!!tool.images?.length && <div className="p-3"><ImageGallery images={tool.images} /></div>}
-      {tool.output === null && tool.preview && <>
-        <pre aria-label="命令临时输出" className="max-h-72 overflow-auto px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{tool.preview.output || "（无输出）"}</pre>
-      </>}
+      {preview && <pre aria-label="命令临时输出" className="max-h-72 overflow-auto px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{preview.output || "（无输出）"}</pre>}
     </CollapsibleContent>
   </Collapsible>;
 });
