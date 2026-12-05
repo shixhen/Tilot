@@ -1,14 +1,10 @@
 import type { Element, Root } from "hast";
 
 export type StreamBatch = { from: number; to: number; expiresAt: number };
-type AnimatedCharacter = { key: string; text: string; delay: number };
-type StreamPart = string | AnimatedCharacter;
+type StreamPart = string | { key: string; text: string };
 export type StreamRunElement = Element & { data: { parts: StreamPart[] } };
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const maxStagger = 34;
-// 80ms 淡入、34ms 错开时间，再留出一帧提交余量。
-export const streamCharacterLifetime = 80 + maxStagger + 16;
 
 function streamRun(parts: StreamPart[]): StreamRunElement {
   return { type: "element", tagName: "tilot-stream-run", properties: {}, children: [], data: { parts } };
@@ -20,7 +16,6 @@ export function rehypeStreamCharacters({ batches }: { batches: StreamBatch[] }) 
     if (!batches.length) return;
     const from = batches[0]!.from;
     const to = batches.at(-1)!.to;
-    const active = batches.map((batch) => ({ ...batch, letters: [] as AnimatedCharacter[] }));
     function reveal(parent: Root | Element): void {
       let wrapsText = false;
       const children = parent.children.map((node) => {
@@ -43,16 +38,15 @@ export function rehypeStreamCharacters({ batches }: { batches: StreamBatch[] }) 
           return segments.containing(index)?.index ?? index;
         };
         let cursor = 0;
-        for (const { from, to, letters } of active) {
+        for (const { from, to } of batches) {
           const first = textIndex(from);
           const last = textIndex(to);
           if (first === last) continue;
           if (first > cursor) parts.push(node.value.slice(cursor, first));
-          for (const { segment, index } of graphemes.segment(node.value.slice(first, last))) {
-            if (!segment.trim()) { parts.push(segment); continue; }
-            const letter = { key: `${from}:${index}`, text: segment, delay: 0 };
-            letters.push(letter);
-            parts.push(letter);
+          for (let index = first; index < last;) {
+            const { segment: text } = segments.containing(index)!;
+            parts.push(text.trim() ? { key: `${from}:${index - first}`, text } : text);
+            index += text.length;
           }
           cursor = last;
         }
@@ -65,9 +59,5 @@ export function rehypeStreamCharacters({ batches }: { batches: StreamBatch[] }) 
       parent.children = wrapsText ? children.map((node) => node.type === "text" && node.position ? streamRun([node.value]) : node) : children;
     }
     reveal(tree);
-    for (const { letters } of active) {
-      const step = Math.min(12, maxStagger / Math.max(1, letters.length - 1));
-      letters.forEach((letter, index) => { letter.delay = index * step; });
-    }
   };
 }

@@ -7,13 +7,15 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, Copy } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { useCopyText } from "../hooks/use-copy-text";
-import { useStreamLineFade } from "../hooks/use-stream-line-fade";
 import { markdownBlockStarts, normalizeMathDelimiters } from "./math";
 import { ImageReference } from "./images";
-import { rehypeStreamCharacters, streamCharacterLifetime, type StreamBatch, type StreamRunElement } from "./stream-characters";
+import { rehypeStreamCharacters, type StreamBatch, type StreamRunElement } from "./stream-characters";
+import { StreamRevealQueue, streamCharacterLifetime } from "./stream-reveal-queue";
 
 const InsideLink = createContext(false);
 const AutoLoadImages = createContext(true);
+const RevealQueue = createContext<StreamRevealQueue | null>(null);
+const initialAnimatedTail = 192;
 
 /** 只允许完整网页地址，阻止模型生成的脚本和本地路径导航。 */
 export function webURL(url: string): string {
@@ -56,8 +58,9 @@ function MarkdownImage({ alt, src }: ComponentProps<"img">) {
 
 /** 用稳定的键保留仍在播放的字形，新一批只挂载自己的字形。 */
 function StreamRun({ node }: { node?: StreamRunElement }) {
+  const queue = useContext(RevealQueue);
   return <>{node?.data.parts.map((part) => typeof part === "string" ? part
-    : <span key={part.key} className="stream-character" style={{ animationDelay: `${part.delay}ms` }}>{part.text}</span>)}</>;
+    : <span key={part.key} ref={queue?.register} className="stream-character">{part.text}</span>)}</>;
 }
 
 /** 组件类型保持稳定，流式更新时不重新挂载表格等已有内容。 */
@@ -69,7 +72,9 @@ const components: Components & { "tilot-stream-run": typeof StreamRun } = {
   table: ({ children }) => <div className="my-4 overflow-x-auto rounded-lg border"><table>{children}</table></div>,
 };
 
-const MarkdownBlock = memo(function MarkdownBlock({ text, separated, characterReveal = false }: { text: string; separated: boolean; characterReveal?: boolean }) {
+const MarkdownBlock = memo(function MarkdownBlock({ text, separated, growing, revealFrom }: {
+  text: string; separated: boolean; growing: boolean; revealFrom: number | undefined;
+}) {
   const markdown = useMemo(() => normalizeMathDelimiters(text), [text]);
   const previous = useRef<{ text: string; batches: StreamBatch[] }>({ text: "", batches: [] });
   const [finishedAt, setFinishedAt] = useState(0);
@@ -77,16 +82,16 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, separated, characterRe
   const appended = markdown.startsWith(previous.current.text);
   let batches = appended ? previous.current.batches.filter((batch) => batch.expiresAt > Math.max(now, finishedAt)) : [];
   let batch: StreamBatch | undefined;
-  if (characterReveal && appended && markdown.length > previous.current.text.length) {
-    const from = Math.max(previous.current.text.length, markdown.length - 48);
+  if (revealFrom !== undefined && appended && markdown.length > previous.current.text.length) {
+    const from = previous.current.text.length || (revealFrom ? normalizeMathDelimiters(text.slice(0, revealFrom)).length : 0);
     batch = { from, to: markdown.length, expiresAt: now + streamCharacterLifetime };
-    batches = [...batches.slice(-3), batch];
+    batches = [...batches, batch];
   }
   useLayoutEffect(() => {
     if (batch) batch.expiresAt = performance.now() + streamCharacterLifetime;
     previous.current = { text: markdown, batches };
   });
-  const expiresAt = characterReveal ? undefined : batches.at(-1)?.expiresAt;
+  const expiresAt = growing ? undefined : batches.at(-1)?.expiresAt;
   useEffect(() => {
     if (expiresAt === undefined) return;
     const timer = setTimeout(() => setFinishedAt(expiresAt), Math.max(0, expiresAt - performance.now()));
@@ -104,12 +109,20 @@ type MarkdownPrefix = { source: string; scannedLines: string; blocks: { start: n
 const emptyPrefix: MarkdownPrefix = { source: "", scannedLines: "", blocks: [] };
 
 /** 渲染 GFM 和公式。流式追加时，已解析的 Markdown 块由 React 复用。 */
-export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, autoLoadImages = true, characterReveal = false }: {
-  text: string; streaming?: boolean; autoLoadImages?: boolean; characterReveal?: boolean;
+export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, autoLoadImages = true }: {
+  text: string; streaming?: boolean; autoLoadImages?: boolean;
 }) {
   const deferredText = useDeferredValue(text);
   const displayed = streaming ? deferredText : text;
-  const { content, layer } = useStreamLineFade(displayed, streaming && !characterReveal);
+  const [queue] = useState(() => new StreamRevealQueue());
+  const committed = useRef({ text: "", streaming: false });
+  const revealFrom = useMemo(() => {
+    const previous = committed.current;
+    if ((!streaming && !previous.streaming) || !displayed.startsWith(previous.text)) return displayed.length;
+    // 打开已有的流式消息时，仅为末尾文字播放动画。
+    return previous.text.length || Math.max(0, displayed.length - initialAnimatedTail);
+  }, [displayed, streaming]);
+  useLayoutEffect(() => { committed.current = { text: displayed, streaming }; }, [displayed, streaming]);
   const [prefix, setPrefix] = useState(emptyPrefix);
   // 引用和脚注定义可能改写前面的块，存在定义时按全文解析。
   const hasDefinitions = displayed.includes("]:");
@@ -132,12 +145,11 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming =
   }, [completeLines, previous]);
   if (stable !== prefix) setPrefix(stable);
   const tailStart = stable.source.length;
-  return <div className="relative isolate">
-    <div ref={content} className="message-prose"><AutoLoadImages.Provider value={autoLoadImages}>
-      {[...stable.blocks, { start: tailStart, text: displayed.slice(tailStart) }].map((block) =>
-        <MarkdownBlock key={block.start} text={block.text} separated={block.start > 0}
-          characterReveal={streaming && characterReveal && block.start === tailStart} />)}
-    </AutoLoadImages.Provider></div>
-    <div ref={layer} className="stream-line-fades" aria-hidden="true" />
-  </div>;
+  return <div className="message-prose"><AutoLoadImages.Provider value={autoLoadImages}><RevealQueue.Provider value={queue}>
+    {[...stable.blocks, { start: tailStart, text: displayed.slice(tailStart) }].map((block) => {
+      const animate = block.start + block.text.length > revealFrom;
+      return <MarkdownBlock key={block.start} text={block.text} separated={block.start > 0} growing={streaming && block.start === tailStart}
+        revealFrom={animate ? Math.max(0, revealFrom - block.start) : undefined} />;
+    })}
+  </RevealQueue.Provider></AutoLoadImages.Provider></div>;
 });
