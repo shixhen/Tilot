@@ -204,7 +204,9 @@ test("工具和正文立即显示，思考尾字淡入完成后才关闭各层�
   await advance(500);
   assert.equal(prose.querySelectorAll(".stream-character[data-revealed]").length, 200);
   assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "open"));
-  await advance(90);
+  await advance(35);
+  assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "open"));
+  await advance(20);
   assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "closed"));
 });
 

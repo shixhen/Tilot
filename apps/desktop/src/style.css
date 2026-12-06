@@ -142,7 +142,7 @@
 /* 正文沿用侧栏 text-sm 字号，标题和代码适当缩小，保留阅读层级。 */
 .message-prose { font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; min-width: 0; }
 .stream-character { opacity: 0; }
-.stream-character[data-revealed] { opacity: 1; animation: stream-character-in 80ms ease-out backwards; }
+.stream-character[data-revealed] { opacity: 1; animation: stream-character-in 50ms ease-out backwards; }
 @keyframes stream-character-in { from { opacity: 0; } to { opacity: 1; } }
 .message-prose > :first-child { margin-top: 0; }
 .message-prose > :last-child { margin-bottom: 0; }

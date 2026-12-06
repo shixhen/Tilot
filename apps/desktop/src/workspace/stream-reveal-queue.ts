@@ -1,9 +1,9 @@
 const slowInterval = 40;
 const maxWait = 800;
 const cadenceReset = 1_000;
-const fadeDuration = 80;
+const fadeDuration = 50;
 
-// 最长等待、80ms 淡入和两帧提交余量。
+// 最长等待、淡入时长和两帧提交余量。
 export const streamCharacterLifetime = maxWait + fadeDuration + 32;
 export const revealPendingAttribute = "data-reveal-pending";
 export const revealSettledEvent = "tilot-reveal-settled";
