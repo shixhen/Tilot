@@ -1351,7 +1351,7 @@ test("普通完全访问对话使用各自保留的工作目录，相对路径�
   assert.equal(existsSync(join(store.dataDirectory, "workspaces", second.id, "saved.txt")), false);
 });
 
-test("命令进度不提前落库或进入上下文，正式日志结果可驱动下一次 read 调用", { skip: process.platform !== "win32" }, async (context) => {
+test("命令正式日志结果可驱动下一次 read 调用", { skip: process.platform !== "win32" }, async (context) => {
   const store = openTestStore(context);
   const thread = store.createThread("读取执行日志", projectDirectory(context), "full-access");
   let count = 0;
@@ -1369,17 +1369,16 @@ test("命令进度不提前落库或进入上下文，正式日志结果可驱�
     }
     return sampleEvents();
   });
-  let progress = 0;
+  let started = false;
   const turn = await runTurn(store, client, { threadId: thread.id, input: "执行并续读", instructions: "", onEvent(event) {
-    if (event.type !== "tool.progress") return;
-    progress++;
+    if (event.type !== "tool.updated" || !event.runningToolId || started) return;
+    started = true;
     const call = store.history.listToolCalls(event.attemptId)[0]!;
-    assert.equal(event.toolId, call.id);
+    assert.equal(event.runningToolId, call.id);
     assert.equal(call.result, null);
-    assert.ok(event.snapshot.output.includes("第一段🙂"));
   } });
   assert.equal(turn.status, "completed");
-  assert.ok(progress > 0);
+  assert.equal(started, true);
   assert.equal(requests.length, 3);
   const attempts = store.history.listAttempts(turn.id);
   const shell = store.history.listToolCalls(attempts[0]!.id)[0]!;
@@ -1390,33 +1389,4 @@ test("命令进度不提前落库或进入上下文，正式日志结果可驱�
   assert.equal(results.length, 2);
   assert.equal(JSON.parse(results[1].output).data.content, "第二段");
   assert.doesNotMatch(String(requests[2]!.body), /tool\.progress|"preview"/);
-});
-
-test("命令进度交付失败先停止进程并保存实际结果，后续工具不执行且模型不重试", { skip: process.platform !== "win32", timeout: 15000 }, async (context) => {
-  const store = openTestStore(context);
-  const directory = projectDirectory(context);
-  const thread = store.createThread("进度交付失败", directory, "full-access");
-  const pidFile = join(directory, "child.pid");
-  const script = join(directory, "child.cjs");
-  writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.stdout.write('实际输出'); setInterval(() => {}, 1000);`, "utf8");
-  const literal = (value: string) => "'" + value.replaceAll("'", "''") + "'";
-  const { client, requests } = mockClient(() => toolEvents([
-    { name: "shell", arguments: JSON.stringify({ command: `& ${literal(process.execPath)} ${literal(script)}`, timeoutSeconds: 5 }) },
-    { name: "write", arguments: JSON.stringify({ path: "skipped.txt", content: "不应写入" }) },
-  ]));
-  await assert.rejects(runTurn(store, client, { threadId: thread.id, input: "执行", instructions: "", onEvent(event) {
-    if (event.type === "tool.progress") throw new Error("进度交付失败");
-  } }), /进度交付失败/);
-  const turn = store.listTurns(thread.id)[0]!;
-  assert.equal(turn.status, "failed");
-  const calls = store.history.listToolCalls(store.history.listAttempts(turn.id)[0]!.id);
-  const actual = JSON.parse(String(calls[0]!.result!.output));
-  assert.equal(actual.status, "ok");
-  assert.equal(actual.data.status, "cancelled");
-  assert.equal(actual.data.output, "实际输出");
-  assert.equal(actual.data.outputId, calls[0]!.id);
-  assert.equal(JSON.parse(String(calls[1]!.result!.output)).status, "not_executed");
-  assert.equal(existsSync(join(directory, "skipped.txt")), false);
-  assert.equal(requests.length, 1);
-  assert.throws(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0), { code: "ESRCH" });
 });

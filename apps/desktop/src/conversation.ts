@@ -107,21 +107,13 @@ export function applyEvent(records: TurnRecord[], event: ServerEvent): TurnRecor
       if (record.inputs.some((input) => input.id === event.input.id)) return record;
       return { ...record, inputs: [...record.inputs, event.input].sort((a, b) => a.id - b.id) };
     }
-    if (event.event === "tool.progress") {
-      if (record.turn.status !== "running") return record;
-      const attempts = record.attempts.map((attempt) => attempt.id !== event.attemptId ? attempt : { ...attempt,
-        tools: attempt.tools.map((tool) => tool.id !== event.toolId || tool.output !== null || !tool.running ? tool : {
-          ...tool, preview: { output: event.output, truncated: event.truncated, partialLine: event.partialLine },
-        }),
-      });
-      return { ...record, attempts };
-    }
     if (event.event === "attempt.updated") {
       const attempts = mergeAttempts(record.attempts, [event.attempt]);
       const persisted = new Set(event.attempt.messages.map((message) => message.itemId));
       return { ...record, attempts, previews: updatePreviewTimings(record.previews.filter((preview) => !persisted.has(preview.itemId)), event.attempt.reasoningTimings ?? []) };
     }
     if (event.event === "message.timing") return { ...record, previews: updatePreviewTimings(record.previews, [event.timing]) };
+    if (!("itemId" in event)) return record;
     if (record.attempts.some((attempt) => attempt.messages.some((message) => message.itemId === event.itemId))) return record;
     const previews = [...record.previews];
     const index = previews.findIndex((preview) => preview.itemId === event.itemId);

@@ -9,7 +9,7 @@ import {
 import { DEEPSEEK_FIND_NAME, deepSeekWebTools, streamResponse } from "@tilot/responses";
 import { getResponseToolCallsFromResponse, isCompletedOutputItem } from "@tilot/responses/output";
 import type { AttemptCompletion, ContextCheckpoint, Store, Turn } from "@tilot/store";
-import { createToolSet, openWorkspace, OutputCache, type ApprovalInput, type McpManager, type McpSnapshot, type OutputSnapshot, type Workspace } from "@tilot/tool";
+import { createToolSet, openWorkspace, OutputCache, type ApprovalInput, type McpManager, type McpSnapshot, type Workspace } from "@tilot/tool";
 import type { ImageRef, ReasoningTiming } from "@tilot/protocol";
 import type { QuestionGroup, UserQuestion } from "@tilot/protocol";
 import { ReasoningClock } from "./reasoning-clock.ts";
@@ -23,7 +23,6 @@ export type TurnEvent =
   | { type: "question.updated"; question: QuestionGroup }
   | { type: "turn.notice"; turnId: string; message: string }
   | { type: "tool.updated"; turnId: string; attemptId: string; runningToolId: string | null }
-  | { type: "tool.progress"; turnId: string; attemptId: string; toolId: string; snapshot: OutputSnapshot }
   | { type: "reasoning.updated"; turnId: string; attemptId: string; timing: ReasoningTiming }
   | { type: "turn.started"; turn: Turn }
   | { type: "response.event"; turnId: string; attemptId: string; event: ResponseStreamEvent; titleUpdated?: boolean };
@@ -134,35 +133,18 @@ export async function runTurn(store: Store, client: OpenAI, options: RunTurnOpti
           const records = store.history.listToolCalls(attemptId!);
           for (const [index, call] of calls.entries()) {
             const skipped = options.signal?.aborted ? "轮次已取消，工具未执行。" : null;
-            const controller = new AbortController();
-            let progressError: unknown;
-            const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
             let toolStarted: number | undefined;
             const name = deepSeek && call.name === DEEPSEEK_FIND_NAME ? "find" : call.name;
             const output = skipped ? JSON.stringify({ status: "not_executed", error: skipped })
-              : await tools.execute(name, call.arguments, signal, { executionId: records[index]!.id,
+              : await tools.execute(name, call.arguments, options.signal, { executionId: records[index]!.id,
                 onStart: async () => {
                   store.history.startTool(records[index]!.id);
                   toolStarted = performance.now();
                   await notifyTool(attemptId!, records[index]!.id);
                 },
-                ...(options.onEvent ? { onUpdate: async (snapshot: OutputSnapshot) => {
-                  if (progressError !== undefined) return;
-                  try { await options.onEvent!({ type: "tool.progress", turnId: turn.id, attemptId: attemptId!, toolId: records[index]!.id, snapshot }); }
-                  catch (error) { progressError = error; controller.abort(); }
-                } } : {}),
               });
             const toolDurationMs = toolStarted === undefined ? null : performance.now() - toolStarted;
             store.history.saveToolResult(records[index]!.id, { type: "function_call_output", call_id: call.call_id, output }, toolDurationMs);
-            if (progressError !== undefined) {
-              // 先保存停止后的实际结果，再给后续调用补未执行结果；不能重跑有副作用的命令。
-              for (let remaining = index + 1; remaining < calls.length; remaining++) store.history.saveToolResult(records[remaining]!.id, {
-                type: "function_call_output", call_id: calls[remaining]!.call_id,
-                output: JSON.stringify({ status: "not_executed", error: "工具进度交付失败，后续调用未执行。" }),
-              });
-              store.finishTurn(turn.id, "failed", errorMessage(progressError));
-              throw progressError;
-            }
             await notifyTool(attemptId!, null);
           }
           if (options.signal?.aborted) finished = store.finishTurn(turn.id, "cancelled");

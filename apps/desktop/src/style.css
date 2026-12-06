@@ -144,6 +144,36 @@
 .stream-character { opacity: 0; }
 .stream-character[data-revealed] { opacity: 1; animation: stream-character-in 50ms ease-out backwards; }
 @keyframes stream-character-in { from { opacity: 0; } to { opacity: 1; } }
+.reasoning-lines[data-buffering] {
+  display: flow-root;
+  height: var(--reasoning-lines-height, 0px);
+  overflow: clip;
+}
+.reasoning-preview {
+  --reasoning-padding-inline: 16px;
+  --reasoning-padding-block: 8px;
+  --reasoning-edge-depth: 10px;
+  position: relative;
+  padding: var(--reasoning-padding-block) var(--reasoning-padding-inline);
+}
+.reasoning-preview[data-clipped-start]::before,
+.reasoning-preview[data-clipped-end]::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-inline: var(--reasoning-padding-inline);
+  height: min(var(--reasoning-edge-depth), 50%);
+  background: linear-gradient(var(--reasoning-edge-direction), var(--background), transparent);
+  pointer-events: none;
+}
+.reasoning-preview[data-clipped-start]::before {
+  inset-block-start: var(--reasoning-padding-block);
+  --reasoning-edge-direction: to bottom;
+}
+.reasoning-preview[data-clipped-end]::after {
+  inset-block-end: var(--reasoning-padding-block);
+  --reasoning-edge-direction: to top;
+}
 .message-prose > :first-child { margin-top: 0; }
 .message-prose > :last-child { margin-bottom: 0; }
 .message-prose p { margin-block: 16px; }

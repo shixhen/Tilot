@@ -1,6 +1,5 @@
 import type { FunctionTool, ResponseInputItem } from "openai/resources/responses/responses";
 import type { OutputCache } from "./output-cache.ts";
-import type { OutputSnapshot } from "./output-accumulator.ts";
 import type { PermissionMode } from "@tilot/protocol";
 import type { UserQuestion } from "@tilot/protocol";
 import { imageContent, type ImageRef } from "@tilot/protocol";
@@ -34,12 +33,11 @@ export function toolOutput(status: string, data?: unknown, error?: string): Tool
   return media?.images.length ? [{ type: "input_text", text }, ...media.images.map(imageContent)] : text;
 }
 
-/** 本地执行上下文；审批时必须提供调用身份，进度不作为正式模型结果。 */
+/** 本地执行上下文，审批时必须提供调用身份。 */
 export interface ToolExecution {
   executionId?: string;
   writeTarget?: string;
   onStart?: () => void | Promise<void>;
-  onUpdate?: (snapshot: OutputSnapshot) => void | Promise<void>;
 }
 
 export interface ApprovalInput { toolId: string; name: string; arguments: string; resolvedPath?: string }

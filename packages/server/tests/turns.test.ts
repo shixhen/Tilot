@@ -661,7 +661,7 @@ test("缺少密钥不创建轮次，模型失败和输出断连均正确收尾",
   assert.equal(session.store.getTurn(disconnected)?.status, "cancelled");
 });
 
-test("真实命令进度通过行协议交付，历史查询只包含最终结果和可续读的日志标识", { skip: process.platform !== "win32", timeout: 15000 }, async (context) => {
+test("命令只推送启停状态和最终结果，日志仍可按标识续读", { skip: process.platform !== "win32", timeout: 15000 }, async (context) => {
   const model = await mockModel(context);
   const session = openSession(context, model.baseURL);
   const directory = join(session.store.dataDirectory, "project");
@@ -672,20 +672,19 @@ test("真实命令进度通过行协议交付，历史查询只包含最终结�
   model.finish(0, false, [{ name: "shell", arguments: JSON.stringify({
     command: "[Console]::Write('进行中🙂'); Start-Sleep -Milliseconds 250; [Console]::Write('完成'); Start-Sleep -Milliseconds 150",
   }) }]);
-  const progress = await session.waitFor((message) => "event" in message && message.event === "tool.progress");
-  assert.ok("event" in progress && progress.event === "tool.progress");
-  assert.equal(progress.threadId, thread.id);
-  assert.equal(progress.turnId, turnId);
-  const call = session.store.history.listToolCalls(progress.attemptId)[0]!;
-  assert.equal(progress.toolId, call.id);
-  assert.equal(call.result, null);
-  assert.equal(progress.output, "进行中🙂");
+  const running = await session.waitFor((message) => "event" in message && message.event === "attempt.updated" && message.attempt.tools.some((tool) => tool.running));
+  assert.ok("event" in running && running.event === "attempt.updated");
+  assert.equal(running.threadId, thread.id);
+  assert.equal(running.turnId, turnId);
+  assert.equal(running.attempt.tools[0]!.output, null);
+  const call = session.store.history.listToolCalls(running.attempt.id)[0]!;
   const saved = await session.waitFor((message) => "event" in message && message.event === "attempt.updated" && message.attempt.tools.some((tool) => tool.output !== null));
   assert.ok("event" in saved && saved.event === "attempt.updated");
   const result = JSON.parse(saved.attempt.tools[0]!.output!);
   assert.equal(result.data.exitCode, 0);
   assert.equal(result.data.outputId, call.id);
   assert.equal(result.data.output, "进行中🙂完成");
+  assert.doesNotMatch(JSON.stringify(session.received), /tool\.progress/);
   const history = await session.request({ id: "history", method: "turn.attempts", params: { turnId } });
   assert.ok(history.success);
   assert.doesNotMatch(JSON.stringify(history), /"preview"|tool\.progress/);
@@ -704,10 +703,13 @@ test("/compact 先停止工具并保存实际结果，再独立请求摘要，�
   const turnId = await session.start(thread.id, "original");
   await session.waitFor((message) => "event" in message && message.event === "message.delta" && message.turnId === turnId);
   model.finish(0, false, [
-    { name: "shell", arguments: JSON.stringify({ command: "[Console]::Write('停前日志'); Start-Sleep -Seconds 45" }) },
+    { name: "shell", arguments: JSON.stringify({ command: "[Console]::Write('停前日志'); Set-Content -LiteralPath 'command-ready.txt' -Value 'ready'; Start-Sleep -Seconds 45" }) },
     { name: "write", arguments: JSON.stringify({ path: "never.txt", content: "不能执行" }) },
   ]);
-  await session.waitFor((message) => "event" in message && message.event === "tool.progress" && message.output.includes("停前日志"));
+  const ready = join(session.store.dataDirectory, "command-ready.txt");
+  const deadline = Date.now() + 5000;
+  while (!existsSync(ready) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(existsSync(ready));
   const accepted = await session.request({ id: "compact", method: "thread.compact", params: { threadId: thread.id } });
   assert.ok(accepted.success && accepted.result && "status" in accepted.result && accepted.result.status === "stopping");
   const running = await session.waitFor((message) => "event" in message && message.event === "compaction.updated" && message.compaction.status === "running");

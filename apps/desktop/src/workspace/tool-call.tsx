@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { memo, useState } from "react";
 import { Check, ChevronRight, CircleAlert, FileText, Folder, Globe, LoaderCircle, Search, Terminal, MessageCircleQuestion, type LucideIcon } from "lucide-react";
 import type { ToolView } from "@tilot/protocol";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
@@ -64,18 +64,14 @@ export const ToolCall = memo(function ToolCall({ tool, active, reveal = false }:
   const { running, pending, busy, icon, label, detail, result, unstarted, status, failed, editing, edited } = describeTool(tool, active);
   const { open, onOpenChange, content } = useAutoDisclosure(running);
   const [compact, setCompact] = useState(running);
-  const shellSnapshot = useRef<{ preview: ToolView["preview"] } | null>(null);
-  const clearShellSnapshot = useCallback(() => { shellSnapshot.current = null; }, []);
-  useLayoutEffect(() => {
-    if (tool.name === "shell" && running && open) shellSnapshot.current = { preview: tool.preview };
-  }, [tool.name, tool.preview, running, open]);
-  // 命令结束时沿用上一帧的预览高度，展开后再展示最终结果。
-  const closingShell = running && open ? null : shellSnapshot.current;
-  const preview = closingShell ? closingShell.preview : tool.output === null ? tool.preview : undefined;
-  // 执行中只预览开头几行，超出部分以省略号结尾；手动展开时显示全文并可滚动。
+  const [inspectShellOutput, setInspectShellOutput] = useState(false);
+  // 执行中只展示命令输入。手动展开完成的命令时才显示结果。
   const box = compact ? "line-clamp-4 overflow-hidden" : "max-h-40 overflow-auto";
   return <Collapsible open={open} onOpenChange={(value) => {
-    if (value) { clearShellSnapshot(); setCompact(false); }
+    if (value) {
+      setCompact(false);
+      if (tool.name === "shell" && tool.output !== null) setInspectShellOutput(true);
+    }
     onOpenChange(value);
   }} className="group/tool min-w-0 text-sm">
     <CollapsibleTrigger className="flex max-w-full min-w-0 items-center gap-2 rounded-sm text-left text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
@@ -86,12 +82,11 @@ export const ToolCall = memo(function ToolCall({ tool, active, reveal = false }:
       {result.status !== "not_executed" && !tool.hosted && !unstarted && <ElapsedTime startedAt={tool.startedAt} durationMs={tool.durationMs} running={running} />}
       <ChevronRight className="disclosure-icon size-3.5 opacity-0 transition-[opacity,rotate] group-hover/tool:opacity-100 group-data-[state=open]/tool:rotate-90 group-data-[state=open]/tool:opacity-100" />
     </CollapsibleTrigger>
-    <CollapsibleContent ref={content} onCollapsed={clearShellSnapshot} className="mt-2 min-w-0 overflow-hidden rounded-lg border bg-black/20">
+    <CollapsibleContent ref={content} className="mt-2 min-w-0 overflow-hidden rounded-lg border bg-black/20">
       {pending ? <p className="px-3 py-2 text-xs text-muted-foreground">正在生成编辑内容…</p>
         : <pre aria-label="工具输入" className={`${box} border-b px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground`}>{tool.arguments}</pre>}
-      {!closingShell && tool.output !== null && !(tool.name === "view_image" && result.status === "ok") && <ToolResult name={tool.name} result={result} output={tool.output} />}
+      {(tool.name !== "shell" || inspectShellOutput) && tool.output !== null && !(tool.name === "view_image" && result.status === "ok") && <ToolResult name={tool.name} result={result} output={tool.output} />}
       {!!tool.images?.length && <div className="p-3"><ImageGallery images={tool.images} /></div>}
-      {preview && <pre aria-label="命令临时输出" className="max-h-72 overflow-auto px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{preview.output || "（无输出）"}</pre>}
     </CollapsibleContent>
   </Collapsible>;
 });

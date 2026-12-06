@@ -34,18 +34,15 @@ function CollapsibleTrigger({
 
 /** 动画容器和内容样式分开，边框、内外间距也随高度收起；支持嵌套与快速反向切换。 */
 function CollapsibleContent({
-  className, children, onCollapsed,
+  className, children,
   ...props
-}: React.ComponentProps<typeof CollapsiblePrimitive.CollapsibleContent> & { onCollapsed?: () => void }) {
+}: React.ComponentProps<typeof CollapsiblePrimitive.CollapsibleContent>) {
   const open = useContext(OpenContext)
   const [mounted, setMounted] = useState(open)
   useEffect(() => {
     if (open) setMounted(true)
-    else if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setMounted(false)
-      onCollapsed?.()
-    }
-  }, [open, onCollapsed])
+    else if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) setMounted(false)
+  }, [open])
   return (
     <CollapsiblePrimitive.CollapsibleContent
       data-slot="collapsible-content"
@@ -56,7 +53,6 @@ function CollapsibleContent({
         onTransitionEnd={(event) => {
           if (!open && event.target === event.currentTarget && event.propertyName === "grid-template-rows") {
             setMounted(false)
-            onCollapsed?.()
           }
         }}>
         <div className="min-h-0 min-w-0 overflow-hidden">

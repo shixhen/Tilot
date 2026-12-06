@@ -109,20 +109,25 @@ type MarkdownPrefix = { source: string; scannedLines: string; blocks: { start: n
 const emptyPrefix: MarkdownPrefix = { source: "", scannedLines: "", blocks: [] };
 
 /** 渲染 GFM 和公式。流式追加时，已解析的 Markdown 块由 React 复用。 */
-export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, autoLoadImages = true, deferAutoClose = false }: {
-  text: string; streaming?: boolean; autoLoadImages?: boolean; deferAutoClose?: boolean;
+export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming = false, autoLoadImages = true, onLayout }: {
+  text: string; streaming?: boolean; autoLoadImages?: boolean;
+  onLayout?: (prose: HTMLDivElement, text: string, streaming: boolean) => void;
 }) {
   const deferredText = useDeferredValue(text);
   const displayed = streaming ? deferredText : text;
-  const [queue] = useState(() => new StreamRevealQueue(deferAutoClose));
+  const prose = useRef<HTMLDivElement>(null);
+  const [queue] = useState(() => onLayout ? null : new StreamRevealQueue());
   const committed = useRef({ text: "", streaming: false });
   const revealFrom = useMemo(() => {
     const previous = committed.current;
-    if ((!streaming && !previous.streaming) || !displayed.startsWith(previous.text)) return displayed.length;
+    if (!queue || (!streaming && !previous.streaming) || !displayed.startsWith(previous.text)) return displayed.length;
     // 打开已有的流式消息时，仅为末尾文字播放动画。
     return previous.text.length || Math.max(0, displayed.length - initialAnimatedTail);
-  }, [displayed, streaming]);
-  useLayoutEffect(() => { committed.current = { text: displayed, streaming }; }, [displayed, streaming]);
+  }, [displayed, streaming, queue]);
+  useLayoutEffect(() => {
+    committed.current = { text: displayed, streaming };
+    if (prose.current) onLayout?.(prose.current, displayed, streaming);
+  }, [displayed, streaming, onLayout]);
   const [prefix, setPrefix] = useState(emptyPrefix);
   // 引用和脚注定义可能改写前面的块，存在定义时按全文解析。
   const hasDefinitions = displayed.includes("]:");
@@ -145,7 +150,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text, streaming =
   }, [completeLines, previous]);
   if (stable !== prefix) setPrefix(stable);
   const tailStart = stable.source.length;
-  return <div className="message-prose"><AutoLoadImages.Provider value={autoLoadImages}><RevealQueue.Provider value={queue}>
+  return <div ref={prose} className="message-prose"><AutoLoadImages.Provider value={autoLoadImages}><RevealQueue.Provider value={queue}>
     {[...stable.blocks, { start: tailStart, text: displayed.slice(tailStart) }].map((block) => {
       const animate = block.start + block.text.length > revealFrom;
       return <MarkdownBlock key={block.start} text={block.text} separated={block.start > 0} growing={streaming && block.start === tailStart}

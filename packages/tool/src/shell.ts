@@ -11,7 +11,6 @@ import { resolveWorkspacePath, type Workspace } from "./workspace.ts";
 
 const DEFAULT_TIMEOUT_SECONDS = 300;
 const MAX_TIMEOUT_SECONDS = 600;
-const UPDATE_INTERVAL_MS = 100;
 const EXIT_DRAIN_IDLE_MS = 250;
 const EXIT_DRAIN_LIMIT_MS = 1000;
 
@@ -51,7 +50,7 @@ export function createShellTool(workspace: Workspace, host?: ToolHost): Tool {
   };
 }
 
-/** 合并 stdout/stderr 的到达顺序；暂停管道等待日志与进度，避免无界排队。 */
+/** 按到达顺序合并 stdout/stderr，等待日志写入期间暂停管道。 */
 export async function runShell(workspace: Workspace, input: ShellInput, signal?: AbortSignal, host?: ToolHost, execution?: ToolExecution): Promise<ShellResult> {
   const { command, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS } = input;
   if (typeof command !== "string" || command.trim() === "") throw new Error("command 不能为空。");
@@ -91,12 +90,9 @@ export async function runShell(workspace: Workspace, input: ShellInput, signal?:
     let processing = Promise.resolve();
     let pending = 0;
     let logError: string | undefined;
-    let updateError: unknown;
-    let lastUpdate = -Infinity;
-    let updateTimer: ReturnType<typeof setTimeout> | undefined;
+    let outputError: unknown;
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    let updateQueued = false;
     let rejectExit!: (error: unknown) => void;
 
     const exit = new Promise<number | null>((resolve, reject) => {
@@ -105,12 +101,10 @@ export async function runShell(workspace: Workspace, input: ShellInput, signal?:
       child.once("exit", () => {
         exitedAt = performance.now();
         clearTimeout(timeout);
-        clearTimeout(updateTimer);
         drainOutput();
       });
       child.once("close", (code) => {
         closed = true;
-        clearTimeout(updateTimer);
         clearTimeout(drainTimer);
         resolve(code);
       });
@@ -137,14 +131,14 @@ export async function runShell(workspace: Workspace, input: ShellInput, signal?:
       }, Math.max(0, Math.min(EXIT_DRAIN_IDLE_MS, remaining)));
     }
 
-    /** 最多两路在途数据与一个进度任务；等待期间让操作系统管道提供背压。 */
+    /** 等待期间让操作系统管道提供背压。 */
     function enqueue(operation: () => Promise<void>): void {
       clearTimeout(drainTimer);
       for (const stream of streams) stream.pause();
       pending++;
       processing = processing.then(async () => {
         try { await operation(); }
-        catch (error) { updateError ??= error; stop("cancelled"); }
+        catch (error) { outputError ??= error; stop("cancelled"); }
       }).then(() => {
         pending--;
         if (pending === 0) {
@@ -154,20 +148,6 @@ export async function runShell(workspace: Workspace, input: ShellInput, signal?:
       });
     }
 
-    function scheduleUpdate(): void {
-      if (!execution?.onUpdate || updateError !== undefined || updateTimer !== undefined || updateQueued || exitedAt !== undefined || closed) return;
-      updateTimer = setTimeout(() => {
-        updateTimer = undefined;
-        if (closed || updateError !== undefined) return;
-        updateQueued = true;
-        enqueue(async () => {
-          try {
-            if (!closed) { lastUpdate = performance.now(); await execution.onUpdate!(output.snapshot()); }
-          } finally { updateQueued = false; }
-        });
-      }, Math.max(0, UPDATE_INTERVAL_MS - (performance.now() - lastUpdate)));
-    }
-
     for (const stream of streams) stream.setEncoding("utf8").on("data", (chunk: string) => {
       enqueue(async () => {
         output.append(chunk);
@@ -175,7 +155,6 @@ export async function runShell(workspace: Workspace, input: ShellInput, signal?:
           try { await log.append(chunk); }
           catch (error) { logError = `日志保存失败，命令仍已执行，请勿据此重跑：${message(error)}`; }
         }
-        scheduleUpdate();
       });
     });
     const abort = () => stop("cancelled");
@@ -192,11 +171,11 @@ export async function runShell(workspace: Workspace, input: ShellInput, signal?:
         try { if (logError === undefined) artifact = await log.finish(); else await log.discard(); }
         catch (error) { logError ??= `日志保存失败，命令仍已执行，请勿据此重跑：${message(error)}`; }
       }
-      if (updateError !== undefined) throw updateError;
+      if (outputError !== undefined) throw outputError;
       return { status, exitCode, durationMs, ...output.snapshot(), outputId: artifact?.outputId ?? null,
         artifactTruncated: artifact?.artifactTruncated ?? false, ...(logError ? { logError } : {}) };
     } finally {
-      clearTimeout(timeout); clearTimeout(updateTimer); clearTimeout(drainTimer);
+      clearTimeout(timeout); clearTimeout(drainTimer);
       signal?.removeEventListener("abort", abort);
       await processing;
       for (const stream of streams) stream.destroy();

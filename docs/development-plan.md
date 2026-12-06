@@ -53,7 +53,7 @@ tilot/
 | 包结构 | 桌面应用及七个包已有部分实现；Tool 已提供共用项目路径检查 |
 | 项目目录 | openWorkspace 已迁入 Tool，由 Server 复用；resolveWorkspacePath 检查项目内现有路径，拒绝穿越、Windows 特殊路径及内部链接；该检查用于文件工具，不构成 shell 沙箱 |
 | 文件读取 | UTF-8 分块和分行读取，默认 200 行，最多 2,000 行及 50 KiB；日志按 outputId 读取，超长行支持 byteOffset 续读 |
-| 命令执行 | Windows PowerShell 5.1 独立进程、UTF-8、2,000 行/50 KiB 尾部、实时预览、日志缓存、退出状态和进程树取消；默认 300 秒、最多 600 秒 |
+| 命令执行 | Windows PowerShell 5.1 独立进程、UTF-8、2,000 行/50 KiB 尾部、完成后查看结果、日志缓存、退出状态和进程树取消；默认 300 秒、最多 600 秒 |
 | 文件修改 | write/edit 共用修改队列与临时替换；edit 支持 1–20 处替换、LF/CRLF 兼容、外部变更检查及有界差异 |
 | 目录与代码搜索 | ls/find/grep 已接入；目录含隐藏项，搜索遵守忽略规则及项目链接边界；本机 rg 参数数组执行，路径/行号可继续 read，结果有界 |
 | 网页读取 | web_fetch 在两种对话中开放；匿名 HTTP、HTML 转 Markdown、来源时间及缓存续读，支持取消和限额；按宿主环境自动代理或使用系统网络，遵守 NO_PROXY，允许本机/局域网并兼容 TUN/Fake-IP |

@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { revealPendingAttribute, revealSettledEvent } from "../workspace/stream-reveal-queue";
+
+export const revealPendingAttribute = "data-reveal-pending";
+const revealSettledEvent = "tilot-reveal-settled";
+
+export function settleReveal(scope: HTMLElement): void {
+  if (!scope.hasAttribute(revealPendingAttribute)) return;
+  scope.removeAttribute(revealPendingAttribute);
+  const document = scope.ownerDocument;
+  document.dispatchEvent(new document.defaultView!.Event(revealSettledEvent));
+}
 
 /** 也检查跨越多个节点的选区，避免外层收起时隐藏内层选中的文字。 */
 export function hasSelection(element: HTMLElement | null): boolean {
@@ -12,7 +21,7 @@ export function hasSelection(element: HTMLElement | null): boolean {
   return false;
 }
 
-/** 等待选区移开和思考尾字淡入；手动操作及卸载可以取消等待。 */
+/** 等待选区移开和思考预览收尾；手动操作及卸载可以取消等待。 */
 export function closeWhenReady(element: HTMLElement | null, close: () => void): () => void {
   const document = element?.ownerDocument;
   function cancel(): void {

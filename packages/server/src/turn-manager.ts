@@ -135,9 +135,6 @@ export class TurnManager {
           await this.emit({ event: "turn.notice", threadId, turnId: event.turnId, message: event.message });
         } else if (event.type === "reasoning.updated") {
           await this.emit({ event: "message.timing", threadId, turnId: event.turnId, timing: event.timing });
-        } else if (event.type === "tool.progress") {
-          await this.emit({ event: "tool.progress", threadId, turnId: event.turnId, attemptId: event.attemptId, toolId: event.toolId,
-            output: event.snapshot.output, truncated: event.snapshot.truncated, partialLine: event.snapshot.partialLine });
         } else if (event.type === "tool.updated") {
           const saved = this.store.history.getAttempt(event.attemptId)!;
           const attempt = listAttemptViews(this.store, event.turnId, saved.sequence - 1, 1)[0]!;

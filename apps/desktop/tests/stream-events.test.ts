@@ -69,7 +69,9 @@ test("思考计时、正式消息、审批和工具事件到达时先提交前�
     { event: "message.timing", seq: 3, threadId: "thread", turnId: "turn", timing: { itemId: "item", contentIndex: 0, startedAt: 1000, durationMs: 100 } },
     { event: "message.completed", seq: 3, threadId: "thread", turnId: "turn", itemId: "item", outputIndex: 0, parts: [{ kind: "text", text: "正式消息" }] },
     { event: "approval.resolved", seq: 3, threadId: "thread", turnId: "turn", approvalId: "approval" },
-    { event: "tool.progress", seq: 3, threadId: "thread", turnId: "turn", attemptId: "attempt", toolId: "tool", output: "日志", truncated: false, partialLine: false },
+    { event: "attempt.updated", seq: 3, threadId: "thread", turnId: "turn", attempt: {
+      id: "attempt", turnId: "turn", sequence: 1, status: "completed", error: null, inputThroughId: 1, createdAt: 1, finishedAt: 2, messages: [], tools: [],
+    } },
   ];
   for (const boundary of boundaries) {
     const batches: ServerEvent[][] = [];

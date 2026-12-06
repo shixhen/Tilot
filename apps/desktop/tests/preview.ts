@@ -92,9 +92,6 @@ async function respond(request: RpcRequest): Promise<unknown> {
       const second: AttemptView = { ...first, id: `${turn.id}-2`, sequence: 2, tools: [], messages: [{ itemId: `${turn.id}-answer`, outputIndex: 0, parts: [{ kind: "text", text: answer.join("") }] }] };
       const projectSteps = [
         () => notify({ event: "attempt.updated", threadId, turnId: turn.id, attempt: first }),
-        ...["apps/desktop/src/main.tsx", "apps/desktop/src/main.tsx\napps/desktop/src/workspace/page.tsx"].map((output) => () => notify({
-          event: "tool.progress", threadId, turnId: turn.id, attemptId: first.id, toolId: tool.id, output, truncated: false, partialLine: false,
-        })),
         () => {
           tool.running = false;
           const output = "apps/desktop/src/main.tsx\napps/desktop/src/workspace/page.tsx\npackages/server/src/rpc.ts";

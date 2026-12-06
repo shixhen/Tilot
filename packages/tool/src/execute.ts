@@ -28,15 +28,8 @@ export function createToolSet(workspace?: Workspace, host?: ToolHost, permission
   return {
     definitions: tools.filter((tool) => mode !== "read-only" || tool.access === "read" || tool.access === "interaction").map((tool) => tool.definition),
     async execute(name, argumentsJson, signal, execution) {
-      let updateError: unknown;
+      let startError: unknown;
       const context: ToolExecution = { ...execution };
-      const onUpdate = execution?.onUpdate;
-      if (onUpdate) {
-        context.onUpdate = async (snapshot) => {
-          try { await onUpdate(snapshot); }
-          catch (error) { updateError = error; throw error; }
-        };
-      }
       try {
         signal?.throwIfAborted();
         const tool = byName.get(name);
@@ -66,12 +59,12 @@ export function createToolSet(workspace?: Workspace, host?: ToolHost, permission
         if (target !== undefined) context.writeTarget = target;
         signal?.throwIfAborted();
         try { await execution?.onStart?.(); }
-        catch (error) { updateError = error; throw error; }
+        catch (error) { startError = error; throw error; }
         const data = await tool.execute(input, signal, context);
         return toolOutput("ok", data);
       } catch (error) {
-        // 事件交付失败是执行流程错误；命令已停止后仍向宿主传播，不能包装成参数错误。
-        if (updateError !== undefined) throw updateError;
+        // 启动通知失败属于宿主执行流程错误。
+        if (startError !== undefined) throw startError;
         return toolOutput(error instanceof Error && error.name === "AbortError" ? "cancelled" : "error",
           error instanceof ToolFailure ? error.data : undefined, error instanceof Error ? error.message : String(error));
       }

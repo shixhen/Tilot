@@ -6,6 +6,7 @@ import { JSDOM } from "jsdom";
 import type { AttemptView, ToolView } from "@tilot/protocol";
 import type { TurnRecord } from "../src/conversation.ts";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
+import { completedReasoningHeight } from "../src/workspace/reasoning-lines.ts";
 import { listTranscriptBlocks, TurnMessages } from "../src/workspace/transcript.tsx";
 
 function record(): TurnRecord {
@@ -129,15 +130,35 @@ test("流式思考在紧凑预览中也渲染 Markdown 和公式", () => {
   assert.equal(current.previews[0]!.parts[0]!.text, text);
 });
 
-test("工具和正文立即显示，思考尾字淡入完成后才关闭各层过程", async (context) => {
+test("代码块写入下一行的半行时保留上一行的可见高度", () => {
+  const { window } = new JSDOM('<main><div><pre><code>first\n</code></pre></div></main>');
+  try {
+    const prose = window.document.querySelector("main")!;
+    const first = { width: 32, height: 18, top: 16, bottom: 34 };
+    const second = { width: 16, height: 18, top: 37, bottom: 55 };
+    Object.defineProperty(window.Range.prototype, "getClientRects", { value: function (this: Range) {
+      return this.toString().endsWith("\n") ? [first] : [first, second];
+    } });
+    assert.equal(completedReasoningHeight(prose, "soft"), 34);
+    prose.querySelector("code")!.append("half");
+    assert.equal(completedReasoningHeight(prose, undefined), 34);
+  } finally { window.close(); }
+});
+
+test("思考只显示完整的排版行，最后一行显示并滚动到位后收起", async (context) => {
   const { window: win } = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true });
   const document = win.document;
   const frames = new Map<number, FrameRequestCallback>();
   let frameId = 0;
   let now = 1_000;
+  let resizePreview: (() => void) | undefined;
   const globals = Object.entries({
     window: win, document, getComputedStyle: win.getComputedStyle, IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class {
+      constructor(callback: () => void) { resizePreview = callback; }
+      observe() {}
+      disconnect() { resizePreview = undefined; }
+    },
     requestAnimationFrame: (callback: FrameRequestCallback) => { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame: (id: number) => { frames.delete(id); },
   }).map(([key, value]) => {
@@ -147,6 +168,10 @@ test("工具和正文立即显示，思考尾字淡入完成后才关闭各层�
   });
   Object.defineProperty(win, "matchMedia", { value: () => ({ matches: false }) });
   Object.defineProperty(win.Element.prototype, "getAnimations", { value: () => [] });
+  Object.defineProperty(win.Range.prototype, "getClientRects", { value: function (this: Range) {
+    return Array.from({ length: Math.ceil(this.toString().length / 20) },
+      (_, row) => ({ width: 200, height: 18, top: row * 21, bottom: row * 21 + 18 }));
+  } });
   context.mock.method(performance, "now", () => now);
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const { createRoot } = await import("react-dom/client");
@@ -174,16 +199,37 @@ test("工具和正文立即显示，思考尾字淡入完成后才关闭各层�
 
   const current = record();
   const first = attempt(1);
-  const initial = "字".repeat(100);
-  const full = initial + "续".repeat(100);
+  const initial = "字".repeat(10);
+  const full = initial + "续".repeat(110);
   const thought = { itemId: "thought", outputIndex: 0, parts: [{ kind: "reasoning" as const, text: initial }] };
   await show({ ...current, attempts: [{ ...first, messages: [thought] }] });
   const prose = document.querySelector(".message-prose")!;
+  const lines = prose.parentElement!;
+  const preview = lines.parentElement!;
+  const previewFrame = preview.parentElement!;
+  const revealedHeight = () => Number.parseFloat(lines.style.getPropertyValue("--reasoning-lines-height"));
+  Object.defineProperties(preview, {
+    clientHeight: { value: 42 },
+    scrollHeight: { get: () => Math.max(42, lines.hasAttribute("data-buffering") ? revealedHeight() : 126) },
+  });
+  resizePreview!();
+  assert.ok(previewFrame.classList.contains("reasoning-preview"));
+  assert.equal(previewFrame.hasAttribute("data-clipped-start"), false);
+  assert.equal(previewFrame.hasAttribute("data-clipped-end"), false);
   const disclosure = prose.closest('[data-slot="collapsible-content"]')!.parentElement!;
   const process = document.querySelector("[data-process]")!;
   const turn = document.querySelector("[data-turn-process]")!;
-  await advance(500);
-  assert.equal(prose.querySelectorAll(".stream-character[data-revealed]").length, 100);
+  await advance(100);
+  assert.equal(revealedHeight(), 0);
+  assert.equal(preview.scrollTop, 0);
+  for (const length of [21, 23]) {
+    const wrapped = { ...thought, parts: [{ kind: "reasoning" as const, text: full.slice(0, length) }] };
+    await show({ ...current, attempts: [{ ...first, messages: [wrapped] }] });
+    await advance(100);
+    assert.equal(revealedHeight(), 18);
+    assert.equal(preview.scrollTop, 0);
+  }
+  assert.equal(prose.querySelectorAll(".stream-character").length, 0);
 
   const finished = { ...thought, parts: [{ kind: "reasoning" as const, text: full, timing: { startedAt: 1000, durationMs: 500 } }] };
   const running = { ...tool("shell"), name: "shell", arguments: '{"command":"npm test"}', running: true, output: null };
@@ -193,7 +239,12 @@ test("工具和正文立即显示，思考尾字淡入完成后才关闭各层�
   assert.match(process.querySelector(":scope > button")!.textContent!, /执行命令/);
   assert.ok(process.querySelector(':scope > button .lucide-loader-circle'));
   assert.match(process.querySelector('[aria-label="工具输入"]')!.textContent!, /npm test/);
-  assert.equal(prose.querySelectorAll(".stream-character:not([data-revealed])").length, 100);
+  assert.equal(lines.hasAttribute("data-buffering"), false);
+  assert.equal(prose.textContent, full);
+  resizePreview!();
+  assert.equal(preview.scrollTop, 0);
+  assert.equal(previewFrame.hasAttribute("data-clipped-start"), false);
+  assert.equal(previewFrame.hasAttribute("data-clipped-end"), true);
 
   const answer = { itemId: "answer", outputIndex: 2, parts: [{ kind: "text" as const, text: "这是最终正文" }] };
   await show({ ...current, turn: { ...current.turn, status: "completed", finishedAt: 1510 },
@@ -201,12 +252,10 @@ test("工具和正文立即显示，思考尾字淡入完成后才关闭各层�
   assert.match(turn.textContent!, /这是最终正文/);
   const layers = [disclosure, process, turn];
   assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "open"));
-  await advance(500);
-  assert.equal(prose.querySelectorAll(".stream-character[data-revealed]").length, 200);
+  await advance(50);
+  assert.ok(preview.scrollTop > 0 && preview.scrollTop < 84);
   assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "open"));
-  await advance(35);
-  assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "open"));
-  await advance(20);
+  await advance(220);
   assert.ok(layers.every((layer) => layer.getAttribute("data-state") === "closed"));
 });
 

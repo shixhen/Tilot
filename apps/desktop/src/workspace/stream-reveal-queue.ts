@@ -5,8 +5,6 @@ const fadeDuration = 50;
 
 // 最长等待、淡入时长和两帧提交余量。
 export const streamCharacterLifetime = maxWait + fadeDuration + 32;
-export const revealPendingAttribute = "data-reveal-pending";
-export const revealSettledEvent = "tilot-reveal-settled";
 
 /** 按近期到达量保持连续出字，积压过久时加快。 */
 export class StreamRevealQueue {
@@ -21,12 +19,6 @@ export class StreamRevealQueue {
   private incomingAt = 0;
   private incomingSize = 0;
   private reducedMotion: MediaQueryList | undefined;
-  private scope: HTMLElement | null = null;
-  private fadeEndsAt = 0;
-  private settleTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly deferAutoClose: boolean;
-
-  constructor(deferAutoClose = false) { this.deferAutoClose = deferAutoClose; }
 
   register = (node: HTMLSpanElement | null): (() => void) | undefined => {
     if (!node || node.hasAttribute("data-revealed")) return;
@@ -36,14 +28,7 @@ export class StreamRevealQueue {
       return;
     }
     const now = performance.now();
-    if (!this.pending.size) {
-      this.nextAt = Math.max(this.nextAt, now);
-      if (this.deferAutoClose) {
-        clearTimeout(this.settleTimer);
-        this.scope = node.closest(".message-prose");
-        this.scope?.setAttribute(revealPendingAttribute, "");
-      }
-    }
+    if (!this.pending.size) this.nextAt = Math.max(this.nextAt, now);
     if (!this.incomingSize) this.incomingAt = now;
     this.incomingSize++;
     this.pending.set(node, now);
@@ -58,22 +43,9 @@ export class StreamRevealQueue {
         cancelAnimationFrame(this.frame);
         this.frame = undefined;
         this.incomingSize = 0;
-        this.finishAfterFade();
       }
     };
   };
-
-  private finishAfterFade(): void {
-    const scope = this.scope;
-    if (!scope) return;
-    this.settleTimer = setTimeout(() => {
-      this.scope = null;
-      scope.removeAttribute(revealPendingAttribute);
-      // 收到最终快照时旧内容可能已经卸载，通知仍要到达外层。
-      const document = scope.ownerDocument;
-      document.dispatchEvent(new document.defaultView!.Event(revealSettledEvent));
-    }, Math.max(0, this.fadeEndsAt - performance.now()));
-  }
 
   private observeArrivals(): void {
     if (!this.incomingSize) return;
@@ -103,15 +75,13 @@ export class StreamRevealQueue {
     this.lastFrame = now;
     for (const [node, queuedAt] of this.pending) {
       if (this.nextAt > now && now - queuedAt < maxWait) break;
-      // 同一帧内到期的字沿用各自的进度，前一个字的淡入会稍早一些。
+      // 同一帧到期的字沿用各自的淡入进度。
       const skip = Math.min(16, Math.max(0, now - this.nextAt));
       if (skip > 0) node.style.animationDelay = `-${skip}ms`;
       node.setAttribute("data-revealed", "");
-      if (this.scope) this.fadeEndsAt = Math.max(this.fadeEndsAt, now + fadeDuration - skip);
       this.pending.delete(node);
       this.nextAt = Math.min(this.nextAt, now) + this.interval;
     }
     if (this.pending.size) this.frame = requestAnimationFrame(this.reveal);
-    else this.finishAfterFade();
   };
 }

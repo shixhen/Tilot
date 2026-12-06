@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, CircleAlert, Square } from "lucide-react";
 import { Button } from "../components/ui/button";
 import type { MessagePart, TextTiming, ToolView, Turn, TurnInput } from "@tilot/protocol";
@@ -9,9 +9,9 @@ import { MessageMarkdown } from "./markdown";
 import { describeTool, ToolActionIcon, ToolCall } from "./tool-call";
 import { MessageActions } from "./message-actions";
 import { ElapsedTime, formatDuration } from "./elapsed-time";
-import { hasSelection, useAutoDisclosure } from "../hooks/use-auto-disclosure";
+import { hasSelection, revealPendingAttribute, settleReveal, useAutoDisclosure } from "../hooks/use-auto-disclosure";
 import { ImageGallery } from "./images";
-import { revealPendingAttribute } from "./stream-reveal-queue";
+import { completedReasoningHeight } from "./reasoning-lines";
 import { WebSources } from "./web-sources";
 import { ShimmerText } from "./shimmer-text";
 
@@ -42,26 +42,116 @@ function reasoningLabel(thinking: boolean): string {
   return thinking ? "正在思考" : "思考";
 }
 
-/** 思考默认紧凑预览，手动展开可滚动回看全文，离开底部后停止跟随增量。 */
-const Reasoning = memo(function Reasoning({ text, live, timing, reveal }: { text: string; live: boolean; timing?: TextTiming | undefined; reveal: boolean }) {
-  const { open, onOpenChange, content } = useAutoDisclosure(live);
-  const [compact, setCompact] = useState(live);
+function updateReasoningEdges(viewport: HTMLDivElement): void {
+  const frame = viewport.parentElement;
+  const top = viewport.scrollTop;
+  frame?.toggleAttribute("data-clipped-start", top > 1);
+  frame?.toggleAttribute("data-clipped-end", viewport.scrollHeight - viewport.clientHeight - top > 1);
+}
+
+function useReasoningScroll(live: boolean, open: boolean) {
   const box = useRef<HTMLDivElement>(null);
+  const layout = useRef<{ prose: HTMLDivElement; text: string; streaming: boolean } | null>(null);
   const follow = useRef(true);
+  const reducedMotion = useRef<MediaQueryList | null>(null);
+  const motion = useRef({
+    frame: undefined as number | undefined, open, measure: false, target: 0, position: 0, written: 0,
+    time: 0, speed: 0,
+  });
+  const stop = useCallback(() => {
+    const state = motion.current;
+    if (state.frame !== undefined) cancelAnimationFrame(state.frame);
+    state.frame = undefined;
+    state.speed = 0;
+    if (box.current) settleReveal(box.current);
+  }, []);
+  const animate = useCallback(function step(now: number) {
+    const state = motion.current;
+    state.frame = undefined;
+    const node = box.current;
+    if (!node || !state.open || !follow.current || hasSelection(node)) { stop(); return; }
+    const elapsed = now - state.time;
+    const top = node.scrollTop;
+    if (Math.abs(top - state.written) > 1) { stop(); return; }
+    if (state.measure) {
+      state.target = Math.max(top, node.scrollHeight - node.clientHeight);
+      state.measure = false;
+    }
+    state.time = now;
+    if (state.target - top <= 1) { stop(); return; }
+    reducedMotion.current ??= node.ownerDocument.defaultView!.matchMedia("(prefers-reduced-motion: reduce)");
+
+    // 临界阻尼弹簧的解析解。新行只改变目标，位置和速度从上一帧延续。
+    const seconds = Math.max(0, elapsed) / 1000;
+    const frequency = 48;
+    const remaining = state.target - state.position;
+    const decay = Math.exp(-frequency * seconds);
+    const slope = frequency * remaining - state.speed;
+    const nextRemaining = (remaining + slope * seconds) * decay;
+    const settled = reducedMotion.current.matches || nextRemaining <= 1;
+    state.speed = (state.speed + frequency * slope * seconds) * decay;
+    state.position = settled ? state.target : state.target - nextRemaining;
+    node.scrollTop = state.position;
+    state.written = node.scrollTop;
+    if (settled) stop();
+    else state.frame = requestAnimationFrame(step);
+  }, [stop]);
+  const followBottom = useCallback(() => {
+    const state = motion.current;
+    state.measure = true;
+    if (state.open && follow.current && state.frame === undefined) {
+      // 等待下一行期间没有位移，重新推进时从当前时间算起。
+      state.time = performance.now();
+      box.current?.setAttribute(revealPendingAttribute, "");
+      state.frame = requestAnimationFrame(animate);
+    }
+  }, [animate]);
+  const measureLines = useCallback(() => {
+    const current = layout.current;
+    if (!current?.streaming) return;
+    const { prose, text } = current;
+    const ending = /\n[\t ]*\r?\n[\t ]*$/.test(text) ? "block"
+      : /(?: {2}|\\)\r?\n$/.test(text) ? "hard" : text.endsWith("\n") ? "soft" : undefined;
+    const height = completedReasoningHeight(prose, ending);
+    prose.parentElement!.style.setProperty("--reasoning-lines-height", `${height}px`);
+  }, []);
+  const onLayout = useCallback((prose: HTMLDivElement, text: string, streaming: boolean) => {
+    const wasStreaming = layout.current?.prose === prose && layout.current.streaming;
+    layout.current = { prose, text, streaming };
+    measureLines();
+    if (streaming || wasStreaming) followBottom();
+  }, [followBottom, measureLines]);
   useLayoutEffect(() => {
     const node = box.current;
-    const prose = node?.firstElementChild;
-    if (!open || !node || !prose || (!live && !prose.hasAttribute(revealPendingAttribute))) return;
-    // Markdown 可能延迟提交，思考结束的最后一批文字也随实际高度变化跟随。
+    const prose = node?.firstElementChild?.firstElementChild;
+    if (!open || !node || !prose) return;
     const observer = new ResizeObserver(() => {
-      if (!follow.current || hasSelection(node)) return;
-      const bottom = node.scrollHeight - node.clientHeight;
-      if (bottom - node.scrollTop > 1) node.scrollTop = bottom;
+      measureLines();
+      updateReasoningEdges(node);
+      if (live || node.hasAttribute(revealPendingAttribute)) followBottom();
     });
     observer.observe(prose);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [live, open]);
+  }, [live, open, followBottom, measureLines]);
+  useLayoutEffect(() => { motion.current.open = open; return stop; }, [open, stop]);
+  function onScroll(node: HTMLDivElement): void {
+    updateReasoningEdges(node);
+    const state = motion.current;
+    if (Math.abs(node.scrollTop - state.written) <= 1) return;
+    stop();
+    state.position = state.written = node.scrollTop;
+    follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 16;
+    if (follow.current) followBottom();
+  }
+  return { box, onLayout, onScroll };
+}
+
+/** 思考默认紧凑预览，手动展开可滚动回看全文，离开底部后停止跟随增量。 */
+const Reasoning = memo(function Reasoning({ text, live, timing, reveal }: { text: string; live: boolean; timing?: TextTiming | undefined; reveal: boolean }) {
+  const { open, onOpenChange, content } = useAutoDisclosure(live);
+  const [compact, setCompact] = useState(live);
+  const { box, onLayout, onScroll } = useReasoningScroll(live, open);
   return <Collapsible open={open} onOpenChange={(value) => {
     onOpenChange(value);
     if (value) setCompact(false);
@@ -72,12 +162,13 @@ const Reasoning = memo(function Reasoning({ text, live, timing, reveal }: { text
       <ChevronRight className="disclosure-icon size-3.5 transition-transform group-data-[state=open]:rotate-90" />
     </CollapsibleTrigger>
     <CollapsibleContent ref={content}>
-      {/* 生成中顶部渐隐，提示上方还有被推走的内容。 */}
-      <div ref={box} onScroll={(event) => {
-        const node = event.currentTarget;
-        follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 16;
-      }} className={`mt-2 border-l-2 pl-4 ${compact ? "max-h-36 overflow-hidden mask-t-from-75%" : "max-h-72 overflow-auto"}`}>
-        <MessageMarkdown text={text} streaming={live && open} autoLoadImages={false} deferAutoClose />
+      <div className="reasoning-preview mt-2 border-l-2">
+        <div ref={box} onScroll={(event) => onScroll(event.currentTarget)}
+          className={`reasoning-viewport [overflow-anchor:none] [will-change:scroll-position] ${compact ? "max-h-36 overflow-hidden" : "max-h-72 overflow-auto"}`}>
+          <div className="reasoning-lines" data-buffering={live && open || undefined}>
+            <MessageMarkdown text={text} streaming={live && open} autoLoadImages={false} onLayout={onLayout} />
+          </div>
+        </div>
       </div>
     </CollapsibleContent>
   </Collapsible>;

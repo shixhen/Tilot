@@ -122,24 +122,15 @@ test("无效参数及预先取消不会启动命令", { skip: process.platform !
   await assert.rejects(runShell(workspace, { command: "exit" }, AbortSignal.abort()), { name: "AbortError" });
 });
 
-test("执行中交付有节流的完整尾部快照，结束后可通过本地执行标识续读日志", { skip: process.platform !== "win32" }, async (context) => {
+test("命令合并标准输出与错误输出，结束后可通过本地执行标识续读日志", { skip: process.platform !== "win32" }, async (context) => {
   const workspace = await openWorkspace(await temporaryDirectory(context));
   const host = { outputs: new OutputCache(await temporaryDirectory(context)), threadId: "thread" };
   const executionId = randomUUID();
-  const updates: { at: number; output: string }[] = [];
-  let completed = false;
   const result = await runShell(workspace, { command: [
     "[Console]::Write('中文🙂'); Start-Sleep -Milliseconds 250",
     "[Console]::Error.Write('错误片段'); Start-Sleep -Milliseconds 250",
     "[Console]::Write('结束'); Start-Sleep -Milliseconds 150",
-  ].join("; ") }, undefined, host, { executionId, onUpdate(snapshot) {
-    assert.equal(completed, false);
-    updates.push({ at: performance.now(), output: snapshot.output });
-  } });
-  completed = true;
-  assert.ok(updates.length >= 2);
-  for (let index = 1; index < updates.length; index++) assert.ok(updates[index]!.at - updates[index - 1]!.at >= 95);
-  assert.ok(updates.some((update) => update.output === "中文🙂错误片段"));
+  ].join("; ") }, undefined, host, { executionId });
   assert.equal(result.output, "中文🙂错误片段结束");
   assert.equal(result.outputBytes, Buffer.byteLength(result.output));
   assert.equal(result.outputLines, 1);
@@ -206,20 +197,4 @@ test("慢日志写入提供背压，取消等待在途写入结束并保存已�
   const saved = await readOutputLog(host, { outputId: result.outputId!, byteOffset: 0 });
   assert.ok(saved.content.length > 0);
   assert.equal(result.logError, undefined);
-});
-
-test("进度回调失败会停止真实子进程，再传播原始错误", { skip: process.platform !== "win32", timeout: 15000 }, async (context) => {
-  const workspace = await openWorkspace(await temporaryDirectory(context));
-  const pidFile = join(workspace.rootPath, "progress.pid");
-  const script = join(workspace.rootPath, "progress.cjs");
-  await writeFile(script, `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); process.stdout.write('已启动'); setInterval(() => {}, 1000);`, "utf8");
-  const controller = new AbortController();
-  const running = runShell(workspace, { command: `& ${literal(process.execPath)} ${literal(script)}` }, controller.signal, undefined, {
-    executionId: randomUUID(), onUpdate: async () => { throw new Error("进度通知失败"); },
-  });
-  const rejection = assert.rejects(running, /进度通知失败/);
-  context.after(async () => { controller.abort(); await rejection; });
-  const pid = await waitForPid(pidFile);
-  await rejection;
-  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
