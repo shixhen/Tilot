@@ -164,7 +164,7 @@ const Reasoning = memo(function Reasoning({ text, live, timing, reveal }: { text
     <CollapsibleContent ref={content}>
       <div className="reasoning-preview mt-2 border-l-2">
         <div ref={box} onScroll={(event) => onScroll(event.currentTarget)}
-          className={`reasoning-viewport [overflow-anchor:none] [will-change:scroll-position] ${compact ? "max-h-36 overflow-hidden" : "max-h-72 overflow-auto"}`}>
+          className={`reasoning-viewport [overflow-anchor:none] [will-change:scroll-position] ${compact ? "max-h-44 overflow-hidden" : "max-h-72 overflow-auto"}`}>
           <div className="reasoning-lines" data-buffering={live && open || undefined}>
             <MessageMarkdown text={text} streaming={live && open} autoLoadImages={false} onLayout={onLayout} />
           </div>

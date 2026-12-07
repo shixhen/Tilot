@@ -124,7 +124,7 @@ test("流式思考在紧凑预览中也渲染 Markdown 和公式", () => {
   const text = "较早的思考\n\n**最后一段** $x^2$";
   current.previews = [{ itemId: "reasoning", parts: [{ kind: "reasoning", text }], complete: false }];
   const html = render(current);
-  assert.match(html, /max-h-36 overflow-hidden/);
+  assert.match(html, /max-h-44 overflow-hidden/);
   assert.match(html.match(/<strong>([\s\S]*?)<\/strong>/)?.[1]?.replace(/<[^>]*>/g, "") ?? "", /最后一段/);
   assert.match(html, /class="katex"/);
   assert.equal(current.previews[0]!.parts[0]!.text, text);
