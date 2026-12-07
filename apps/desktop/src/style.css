@@ -152,13 +152,15 @@
 .reasoning-preview {
   --reasoning-padding-inline: 16px;
   --reasoning-padding-block: 8px;
-  --reasoning-edge-depth: 10px;
+  --reasoning-padding-bottom: 2px;
+  --reasoning-edge-depth: 6px;
+  --reasoning-end-gap: 2px;
+  --reasoning-clip-inset: max(var(--reasoning-end-gap), var(--reasoning-reveal-inset, 0px));
   position: relative;
-  padding: var(--reasoning-padding-block) var(--reasoning-padding-inline);
+  padding: var(--reasoning-padding-block) var(--reasoning-padding-inline) var(--reasoning-padding-bottom);
 }
 .reasoning-preview[data-clipped-start]::before,
-.reasoning-preview[data-clipped-end]::after {
-  content: "";
+.reasoning-bottom-fade {
   position: absolute;
   z-index: 1;
   inset-inline: var(--reasoning-padding-inline);
@@ -167,14 +169,26 @@
   pointer-events: none;
 }
 .reasoning-preview[data-clipped-start]::before {
+  content: "";
   inset-block-start: var(--reasoning-padding-block);
   --reasoning-edge-direction: to bottom;
 }
-.reasoning-preview[data-clipped-end]::after {
-  inset-block-end: var(--reasoning-padding-block);
+.reasoning-bottom-fade {
+  inset-block-end: var(--reasoning-padding-bottom);
   --reasoning-edge-direction: to top;
+  visibility: hidden;
 }
-.reasoning-viewport { padding-block-end: calc(var(--reasoning-edge-depth) + 4px); }
+.reasoning-preview[data-clipped-end] > .reasoning-bottom-fade,
+.reasoning-preview[data-clipped-start] > .reasoning-viewport:is([data-following], [data-reveal-pending]) + .reasoning-bottom-fade {
+  visibility: visible;
+}
+.reasoning-viewport:is([data-following], [data-reveal-pending]) + .reasoning-bottom-fade {
+  inset-block-end: calc(var(--reasoning-padding-bottom) + var(--reasoning-end-gap));
+}
+.reasoning-viewport { padding-block-end: var(--reasoning-end-gap); }
+.reasoning-viewport:is([data-following], [data-reveal-pending]) {
+  clip-path: inset(0 0 var(--reasoning-clip-inset));
+}
 .message-prose > :first-child { margin-top: 0; }
 .message-prose > :last-child { margin-bottom: 0; }
 .message-prose p { margin-block: 16px; }

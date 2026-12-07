@@ -57,12 +57,15 @@ function useReasoningScroll(live: boolean, open: boolean) {
   const motion = useRef({
     frame: undefined as number | undefined, open, measure: false, target: 0, position: 0, written: 0,
     time: 0, speed: 0,
+    lastGrowthAt: undefined as number | undefined, lineGap: 0,
+    buffered: [] as { distance: number; start: number; duration: number }[],
   });
   const stop = useCallback(() => {
     const state = motion.current;
     if (state.frame !== undefined) cancelAnimationFrame(state.frame);
     state.frame = undefined;
     state.speed = 0;
+    state.buffered.length = 0;
     if (box.current) settleReveal(box.current);
   }, []);
   const animate = useCallback(function step(now: number) {
@@ -73,24 +76,47 @@ function useReasoningScroll(live: boolean, open: boolean) {
     const elapsed = now - state.time;
     const top = node.scrollTop;
     if (Math.abs(top - state.written) > 1) { stop(); return; }
+    const streaming = layout.current?.streaming === true;
     if (state.measure) {
-      state.target = Math.max(top, node.scrollHeight - node.clientHeight);
+      const target = Math.max(top, node.scrollHeight - node.clientHeight);
+      const distance = target - state.target;
+      if (streaming && distance > 0) {
+        const gap = now - (state.lastGrowthAt ?? now);
+        state.lineGap = gap < 1_000 ? Math.max(gap, state.lineGap * 0.75) : 0;
+        state.lastGrowthAt = now;
+        const duration = Math.min(760, Math.max(260, state.lineGap * 2));
+        state.buffered.push({ distance, start: Math.min(now, state.time), duration });
+      } else if (distance < 0) state.buffered.length = 0;
+      state.target = target;
       state.measure = false;
     }
     state.time = now;
     if (state.target - top <= 1) { stop(); return; }
     reducedMotion.current ??= node.ownerDocument.defaultView!.matchMedia("(prefers-reduced-motion: reduce)");
+    if (!streaming || reducedMotion.current.matches) state.buffered.length = 0;
 
-    // 临界阻尼弹簧的解析解。新行只改变目标，位置和速度从上一帧延续。
+    // 将每批新行的位移摊到一段时间内，相邻批次重叠时继续推进滚动目标。
+    let bufferedDistance = 0;
+    if (state.buffered.length) {
+      state.buffered = state.buffered.filter(({ distance, start, duration }) => {
+        const pending = 1 - (now - start) / duration;
+        if (pending <= 0) return false;
+        bufferedDistance += distance * pending;
+        return true;
+      });
+    }
+    const target = state.target - bufferedDistance;
+
+    // 临界阻尼弹簧的解析解。目标移动时，位置和速度从上一帧延续。
     const seconds = Math.max(0, elapsed) / 1000;
     const frequency = 48;
-    const remaining = state.target - state.position;
+    const remaining = target - state.position;
     const decay = Math.exp(-frequency * seconds);
     const slope = frequency * remaining - state.speed;
     const nextRemaining = (remaining + slope * seconds) * decay;
-    const settled = reducedMotion.current.matches || nextRemaining <= 1;
+    const settled = reducedMotion.current.matches || (!state.buffered.length && nextRemaining <= 1);
     state.speed = (state.speed + frequency * slope * seconds) * decay;
-    state.position = settled ? state.target : state.target - nextRemaining;
+    state.position = settled ? state.target : target - nextRemaining;
     node.scrollTop = state.position;
     state.written = node.scrollTop;
     if (settled) stop();
@@ -113,7 +139,19 @@ function useReasoningScroll(live: boolean, open: boolean) {
     const ending = /\n[\t ]*\r?\n[\t ]*$/.test(text) ? "block"
       : /(?: {2}|\\)\r?\n$/.test(text) ? "hard" : text.endsWith("\n") ? "soft" : undefined;
     const height = completedReasoningHeight(prose, ending);
-    prose.parentElement!.style.setProperty("--reasoning-lines-height", `${height}px`);
+    const lines = prose.parentElement!;
+    const measuredHeight = `${height}px`;
+    if (lines.style.getPropertyValue("--reasoning-lines-height") === measuredHeight) return;
+    const node = box.current;
+    if (node && follow.current && node.scrollHeight > node.clientHeight) {
+      const previous = lines.getBoundingClientRect();
+      if (height > previous.height) {
+        // 将裁切边界固定在增长前的末行，避免滚动位置取整露出新行。
+        const inset = node.getBoundingClientRect().bottom - previous.bottom;
+        node.parentElement?.style.setProperty("--reasoning-reveal-inset", `${inset}px`);
+      }
+    }
+    lines.style.setProperty("--reasoning-lines-height", measuredHeight);
   }, []);
   const onLayout = useCallback((prose: HTMLDivElement, text: string, streaming: boolean) => {
     const wasStreaming = layout.current?.prose === prose && layout.current.streaming;
@@ -142,6 +180,7 @@ function useReasoningScroll(live: boolean, open: boolean) {
     stop();
     state.position = state.written = node.scrollTop;
     follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 16;
+    node.toggleAttribute("data-following", follow.current);
     if (follow.current) followBottom();
   }
   return { box, onLayout, onScroll };
@@ -163,12 +202,13 @@ const Reasoning = memo(function Reasoning({ text, live, timing, reveal }: { text
     </CollapsibleTrigger>
     <CollapsibleContent ref={content}>
       <div className="reasoning-preview mt-2 border-l-2">
-        <div ref={box} onScroll={(event) => onScroll(event.currentTarget)}
+        <div ref={box} data-following={live || compact ? "" : undefined} onScroll={(event) => onScroll(event.currentTarget)}
           className={`reasoning-viewport [overflow-anchor:none] [will-change:scroll-position] ${compact ? "max-h-44 overflow-hidden" : "max-h-72 overflow-auto"}`}>
           <div className="reasoning-lines" data-buffering={live && open || undefined}>
             <MessageMarkdown text={text} streaming={live && open} autoLoadImages={false} onLayout={onLayout} />
           </div>
         </div>
+        <span className="reasoning-bottom-fade" aria-hidden="true" />
       </div>
     </CollapsibleContent>
   </Collapsible>;
